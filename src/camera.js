@@ -32,6 +32,12 @@ let clearance = 1 // 0..1 of the boom the walls allow, eased back out
 export const getYaw = () => state.yaw
 export const getPitch = () => state.pitch
 
+// Turns the view by (dyaw, dpitch) radians (something pulling your gaze).
+export function nudgeView(dyaw, dpitch = 0) {
+  state.yaw += dyaw
+  state.pitch += dpitch
+}
+
 // Snaps the orbit to sit directly behind the player.
 export function syncYawToPlayer() {
   state.yaw = player.facing + Math.PI

@@ -19,6 +19,7 @@ const NOTCH_PER_DELTA = [1 / 100, 1 / 3, 1]
 const held = new Set()
 const keyActions = new Map() // code -> fn, for one-shot keys (mode toggle, day/night...)
 let orbiting = false // right-drag fallback where pointer lock is refused
+let cursorMode = false // prep mode: the left button is the game's tool, the cursor stays free
 let canvas = null
 const touch = { x: 0, z: 0, sprint: false }
 
@@ -28,6 +29,13 @@ export function requestLock() {
   if (!canvas || isLocked()) return
   const r = canvas.requestPointerLock?.()
   if (r instanceof Promise) r.catch(() => {})
+}
+
+// Prep mode: free cursor (pointer lock released), left button left to the caller, right-drag still looks.
+export function setCursorMode(on) {
+  cursorMode = on
+  orbiting = false
+  if (on && isLocked()) document.exitPointerLock?.()
 }
 
 // Registers a one-shot key (fires on keydown, never on auto-repeat).
@@ -84,7 +92,7 @@ export function install(showMenu, canvasEl) {
   window.addEventListener('pointerdown', (e) => {
     const onWorld = e.target === canvas
     if (e.button === 2 && !isLocked()) orbiting = true
-    if (e.button === 0 && onWorld && e.pointerType === 'mouse') {
+    if (e.button === 0 && onWorld && e.pointerType === 'mouse' && !cursorMode) {
       // A click on the world takes the cursor (Esc gives it back; never on touch: there is no
       // cursor), also mid-race, where the click is a boost tap too. Until the lock lands (or where
       // it is refused) the drag turns the camera instead.

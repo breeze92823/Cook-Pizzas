@@ -1,0 +1,171 @@
+/* Team pad panel (padPanel.js), styled after the lobby reference: green CHAPTER pill, orange
+   "Team size" tab over a white box of four green buttons, a blue Friends-only toggle, a yellow
+   countdown bar and a red Leave button. Same unit as the HUD (1u = 1/100 of 1920 px, >= 8 px). */
+#padpanel {
+  --u: max(min(1vw, 1.937vh), 8px);
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + var(--u) * 1.6);
+  transform: translate(-50%, 140%);
+  width: min(94vw, calc(var(--u) * 29));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(var(--u) * 0.9);
+  font-family: Fredoka, 'Arial Rounded MT Bold', system-ui, sans-serif;
+  font-weight: 700;
+  color: #fff;
+  z-index: 12;
+  pointer-events: none;
+  opacity: 0;
+  transition: transform 0.25s cubic-bezier(0.2, 1.4, 0.4, 1), opacity 0.2s;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+#padpanel.on { transform: translate(-50%, 0); opacity: 1; pointer-events: auto; }
+#padpanel * { box-sizing: border-box; touch-action: manipulation; }
+#padpanel .t {
+  color: #fff;
+  -webkit-text-stroke: calc(var(--u) * 0.3) var(--s, #1b1230);
+  paint-order: stroke fill;
+  text-shadow: 0 calc(var(--u) * 0.18) 0 var(--s, #1b1230);
+  line-height: 1;
+  white-space: nowrap;
+}
+#padpanel button { font: inherit; border: 0; padding: 0; cursor: pointer; min-height: 44px; }
+#padpanel button:disabled { cursor: default; }
+
+#padpanel .chapter {
+  --s: #145f10;
+  width: 60%;
+  min-height: 44px;
+  padding: calc(var(--u) * 0.9) 0;
+  text-align: center;
+  font-size: calc(var(--u) * 2.4);
+  border-radius: calc(var(--u) * 1.2);
+  background: linear-gradient(#7bf05a, #2ca81a);
+  border: calc(var(--u) * 0.22) solid #146a10;
+  box-shadow: 0 calc(var(--u) * 0.3) 0 #0e4d0b, inset 0 calc(var(--u) * 0.16) 0 rgba(255,255,255,0.4);
+}
+
+#padpanel .box {
+  position: relative;
+  width: 100%;
+  padding: calc(var(--u) * 2.4) calc(var(--u) * 1.1) calc(var(--u) * 1.1);
+  border-radius: calc(var(--u) * 1.4);
+  background: linear-gradient(#ffffff, #dfe4ee);
+  border: calc(var(--u) * 0.25) solid #2a2f45;
+  box-shadow: 0 calc(var(--u) * 0.3) 0 #151826;
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 0.8);
+  margin-top: calc(var(--u) * 1.2);
+}
+#padpanel .head {
+  --s: #8a3b00;
+  position: absolute;
+  left: 50%;
+  top: 0;
+  transform: translate(-50%, -55%);
+  padding: calc(var(--u) * 0.6) calc(var(--u) * 3);
+  font-size: calc(var(--u) * 1.9);
+  border-radius: calc(var(--u) * 1);
+  background: linear-gradient(#ffb347, #f07a0c);
+  border: calc(var(--u) * 0.22) solid #8a3b00;
+}
+#padpanel .sizes { display: grid; grid-template-columns: repeat(4, 1fr); gap: calc(var(--u) * 0.7); }
+#padpanel .size {
+  --s: #145f10;
+  height: max(calc(var(--u) * 5.2), 44px);
+  font-size: calc(var(--u) * 3);
+  border-radius: calc(var(--u) * 1);
+  background: linear-gradient(#7bf05a, #2ca81a);
+  border: calc(var(--u) * 0.22) solid #146a10;
+  box-shadow: 0 calc(var(--u) * 0.3) 0 #0e4d0b, inset 0 calc(var(--u) * 0.16) 0 rgba(255,255,255,0.4);
+  transition: transform 0.08s;
+}
+#padpanel .size:active:not(:disabled) { transform: translateY(calc(var(--u) * 0.2)); }
+#padpanel .size.sel { background: linear-gradient(#ffe27a, #f0a914); border-color: #8a5a06; --s: #8a5a06; transform: scale(1.06) rotate(-2deg); }
+#padpanel .size:disabled:not(.sel) { filter: grayscale(0.7) brightness(0.85); }
+#padpanel .wait { --s: #23284a; color: #23284a; -webkit-text-stroke: 0; text-shadow: none; text-align: center; font-size: calc(var(--u) * 1.6); display: none; }
+#padpanel:not(.owner) .wait, #padpanel.starting .wait { display: block; }
+#padpanel:not(.owner) .sizes { display: none; }
+
+#padpanel .friends {
+  --s: #0b3d8a;
+  position: relative;
+  height: max(calc(var(--u) * 3.6), 44px);
+  border-radius: calc(var(--u) * 1);
+  background: linear-gradient(#4fa3ff, #1c5fd6);
+  border: calc(var(--u) * 0.22) solid #0b3d8a;
+  box-shadow: 0 calc(var(--u) * 0.25) 0 #082a60;
+  font-size: calc(var(--u) * 1.8);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#padpanel .friends .knob {
+  position: absolute;
+  left: calc(var(--u) * 0.6);
+  top: 50%;
+  width: calc(var(--u) * 5);
+  height: calc(var(--u) * 2.4);
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: #1b2540;
+}
+#padpanel .friends .knob::after {
+  content: '';
+  position: absolute;
+  left: calc(var(--u) * 0.25);
+  top: 50%;
+  width: calc(var(--u) * 1.9);
+  height: calc(var(--u) * 1.9);
+  transform: translateY(-50%);
+  border-radius: 50%;
+  background: #fff;
+  transition: left 0.15s;
+}
+#padpanel .friends.on .knob { background: #2ca81a; }
+#padpanel .friends.on .knob::after { left: calc(var(--u) * 2.85); }
+#padpanel:not(.owner) .friends { display: none; }
+
+#padpanel .bar {
+  width: 100%;
+  height: calc(var(--u) * 1.2);
+  border-radius: 999px;
+  background: #1b1f33;
+  border: calc(var(--u) * 0.18) solid #0c0f1d;
+  overflow: hidden;
+}
+#padpanel .bar i { display: block; height: 100%; width: 0; background: linear-gradient(#ffe066, #f5b50f); transition: width 0.25s linear; }
+
+#padpanel .leave {
+  --s: #6d0a18;
+  margin-top: calc(var(--u) * 0.4);
+  padding: calc(var(--u) * 0.8) calc(var(--u) * 3.4);
+  font-size: calc(var(--u) * 2.6);
+  border-radius: calc(var(--u) * 1.2);
+  background: linear-gradient(#ff5555, #c01426);
+  border: calc(var(--u) * 0.22) solid #6d0a18;
+  box-shadow: 0 calc(var(--u) * 0.3) 0 #4d0710, inset 0 calc(var(--u) * 0.16) 0 rgba(255,255,255,0.35);
+}
+#padpanel .leave .x { font-size: 0.9em; margin-right: 0.2em; }
+
+/* Phones: a little larger relative to the screen, still clear of the joystick and buttons. */
+@media (max-width: 640px), (max-height: 500px) {
+  #padpanel { --u: max(min(1.6vw, 2.4vh), 8px); width: min(70vw, 320px); }
+}
+@media (max-height: 500px) {
+  #padpanel .chapter { display: none; }
+}
+
+/* The HUD's PLAY button sits where the panel goes: hidden while you're on a team pad. */
+body.on-pad #hud .play { visibility: hidden; }
+
+/* Touch, portrait: the joystick and the action buttons fill the bottom band, so the panel sits
+   above them (landscape keeps it low: the middle column between them is free). */
+@media (pointer: coarse) and (orientation: portrait) {
+  #padpanel { bottom: calc(env(safe-area-inset-bottom) + max(190px, 24vh)); }
+}

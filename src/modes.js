@@ -6,13 +6,26 @@
 import { MODES, START_MODE } from './config.js'
 
 let mode = START_MODE
+let locked = null // a mode forced on (the pizzeria is first person only)
 const listeners = new Set()
 
 export const getMode = () => mode
 export const isFirstPerson = () => mode === 'player'
+export const isModeLocked = () => locked !== null
+
+// lockMode('player') switches to it and ignores every other setMode/toggle
+// (V, wheel, touch CAM) until lockMode(null).
+export function lockMode(next) {
+  locked = null
+  if (next) {
+    setMode(next)
+    locked = next
+  }
+  document.body.classList.toggle('mode-locked', locked !== null)
+}
 
 export function setMode(next) {
-  if (!MODES.includes(next) || next === mode) return
+  if (!MODES.includes(next) || next === mode || (locked && next !== locked)) return
   mode = next
   for (const fn of listeners) fn(mode)
 }

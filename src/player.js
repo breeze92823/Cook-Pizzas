@@ -17,6 +17,7 @@ export const player = {
   grounded: true,
   facing: SPAWN_FACING, // yaw the character model faces, radians
   dims: { ...PLAYER_DIMS },
+  stunned: false, // hit by a car: input ignored while it tumbles (hitfx.js)
 }
 
 const HALF = PLAYER_DIMS.height / 2 // capsule centre above the feet
@@ -26,6 +27,7 @@ let collider = null
 let controller = null
 let sinceGrounded = 0
 let jumpQueued = 0 // s left on a buffered jump
+let launchTimer = 0 // s a launch counts as airborne even if the controller still reports ground
 
 export function createPlayerBody() {
   const r = PLAYER_DIMS.radius
@@ -54,6 +56,17 @@ export function resetPlayer(spawn = SPAWN, facing = SPAWN_FACING) {
   player.facing = facing
   body?.setTranslation({ x: spawn.x, y: spawn.y + HALF, z: spawn.z }, true)
   body?.setNextKinematicTranslation({ x: spawn.x, y: spawn.y + HALF, z: spawn.z })
+}
+
+// Throws the player (harmless: no damage anywhere). Horizontal speed is kept while stunned.
+export function launch(vx, vy, vz) {
+  player.velocity.x = vx
+  player.velocity.y = vy
+  player.velocity.z = vz
+  player.grounded = false
+  sinceGrounded = 99
+  jumpQueued = 0
+  launchTimer = 0.18
 }
 
 export function respawn() {
@@ -95,23 +108,24 @@ function step(dt) {
   const fwdZ = -Math.cos(yaw)
   const rightX = Math.cos(yaw)
   const rightZ = -Math.sin(yaw)
-  const mv = inputState.move
+  const mv = player.stunned ? { x: 0, z: 0 } : inputState.move
   const len = Math.hypot(mv.x, mv.z)
   const scale = len > 1 ? 1 / len : 1
   const wishX = (fwdX * mv.z + rightX * mv.x) * scale
   const wishZ = (fwdZ * mv.z + rightZ * mv.x) * scale
   const speed = inputState.sprint ? PHYSICS.sprintSpeed : PHYSICS.walkSpeed
 
-  const rate = !player.grounded ? PHYSICS.airAccel : len > 0.01 ? PHYSICS.accel : PHYSICS.decel
+  const rate = player.stunned ? (player.grounded ? 30 : 5) : !player.grounded ? PHYSICS.airAccel : len > 0.01 ? PHYSICS.accel : PHYSICS.decel
   approach2D(player.velocity, wishX * speed, wishZ * speed, rate * dt)
 
   // Jump: buffered a little before landing, and allowed a little after leaving a ledge.
   if (inputState.jump) {
-    jumpQueued = PHYSICS.jumpBuffer
+    if (!player.stunned) jumpQueued = PHYSICS.jumpBuffer
     inputState.jump = false
   }
   sinceGrounded = player.grounded ? 0 : sinceGrounded + dt
-  let jumped = false
+  let jumped = launchTimer > 0
+  launchTimer = Math.max(0, launchTimer - dt)
   if (jumpQueued > 0 && sinceGrounded <= PHYSICS.coyoteTime) {
     player.velocity.y = PHYSICS.jumpSpeed
     jumpQueued = 0
@@ -147,7 +161,9 @@ function step(dt) {
   }
 
   // The body turns toward its heading; in first person it always faces the view.
-  if (isFirstPerson()) player.facing = yaw + Math.PI
+  if (player.stunned) {
+    // keep the heading while tumbling
+  } else if (isFirstPerson()) player.facing = yaw + Math.PI
   else if (Math.hypot(wishX, wishZ) > 0.05) {
     player.facing = rotateTowards(player.facing, Math.atan2(wishX, wishZ), PHYSICS.turnSpeed * dt)
   }

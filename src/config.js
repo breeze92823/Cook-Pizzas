@@ -1,29 +1,154 @@
 // Every tunable constant lives here; the rest of src/ holds no theme values.
 
 // --- Identity -------------------------------------------------------------
-export const GAME_SLUG = 'bowling-roll' // slug registered on bloxity.io
-export const GAME_TITLE = 'Bowling Roll'
+export const GAME_SLUG = 'cook-pizzas'
+export const GAME_TITLE = 'Cook Pizzas'
 
 // Forces the Bloxity SDK and avatar CDN to be treated as unavailable (see .env.example).
 export const DEV_MODE = import.meta.env.VITE_DEV_MODE === 'true'
 
 // --- World (metres: +X east, +Z south, +Y up) -------------------------------
 export const GROUND_Y = 0
-// The ground (world.js): one convex slab of land in a sea. The shoreline sweeps from
-// the front edge (-Z) back toward +Z on both wings.
-export const BEACH = {
-  front: -46, // z of the shoreline at the front edge
-  back: 90, // z of the back edge
-  halfWidth: 75, // x extent of the wings
-  wingZ: 24, // z of the shoreline at the far left/right ends
-  gateEdge: 21.5, // half-width of the straight shoreline at the front edge
-  depth: 4, // slab thickness above the sea floor
-  tile: 18, // m per sand texture tile
-  fenceHeight: 3, // invisible wall around the sand so nobody walks into the sea
+// The lobby (src/lobby/): a night street. The road runs along Z with a tunnel at each end,
+// the pizzeria (pads on its front) is east of it, the plaza (leaderboards, chest) west of it.
+export const LOBBY = {
+  road: { halfWidth: 7, zMin: -90, zMax: 60, lane: 3.5 }, // lane = |x| of each traffic lane
+  yard: { xMin: -62, xMax: 62, zMin: -86, zMax: 54 }, // fenced area the player can walk in
+  plaza: { x0: -46, x1: -7, z0: -52, z1: 14 }, // concrete west of the road
+  front: { x0: 7, x1: 17, z0: -42, z1: 4 }, // concrete in front of the pizzeria
+  pizzeria: { x0: 17, x1: 45, z0: -40, z1: -6, height: 9.5 },
+  pads: { x: 11.8, z: [-35.5, -28.5, -21.5, -14.5], size: 5 },
+  rewards: { x: 11, z: -1 },
+  boards: { x: -13, z: [-10, -18, -26], colors: ['#46e04c', '#ffd23a', '#ff6fd8'] },
+  chest: { x: -27, z: -36 },
+  classes: { x: -36, z: -46 },
+  lampSpacing: 22,
+  queueSeconds: { red: 22, yellow: 25 }, // offline (no server) pad countdowns
 }
-export const WATER = { level: -0.6, size: 1400, color: '#12a9e6', shallow: '#7ff0ff' }
-export const SPAWN = { x: 0, y: 0.05, z: 8 }
+export const SPAWN = { x: 0, y: 0.05, z: 22 }
+
+// --- Multiplayer (src/net/, server: ../Cook-Pizzas-backend) -------------------------------------
+// Up to `maxPlayers` (you included) share one server room: the lobby and the kitchen. Keep
+// roomName / maxPlayers / pad rules in step with the backend's src/constants.ts.
+export const NET = {
+  roomName: 'pizzeria',
+  maxPlayers: 4,
+  // Local dev only: a direct server URL (ws://localhost:2567) instead of the Bloxity matchmaker.
+  devServerUrl: import.meta.env.DEV ? import.meta.env.VITE_SERVER_URL || '' : '',
+  poseHz: 10, // pose messages per second (only sent when something changed)
+  interpDelay: 0.15, // s: remote players are drawn this far in the past, between two received poses
+  snapDistance: 8, // m: a jump larger than this (teleport, kitchen door) snaps instead of sliding
+  retry: { first: 1.5, max: 15, giveUpAfter: 60 }, // s: matchmaker backoff (cold start ~45 s)
+  teamPads: 3, // LOBBY.pads 0..2 are team pads (server-run); the last one is the solo PLAY pad
+  teamSizes: [1, 2, 3, 4],
+  chapter: 'CHAPTER 1',
+  // Where the Leave button / a refusal puts you: this far west of the pad (off it, on the concrete).
+  padExitOffset: 4.2,
+}
+
+// --- Kitchen (src/kitchen/): the playable pizzeria interior, entered with PLAY ---------------
+// Built far from the lobby at `origin`; every other position below is local to it (metres,
+// +X east, +Z south). Rooms: dough room (NW), kitchen (centre), front of house (south, customers).
+// Money is $ (earned by selling pizzas); nothing here is ever sold for gems (see ../CLAUDE.md).
+export const KITCHEN = {
+  origin: { x: 400, z: 0 },
+  spawn: { x: -3, z: 3, facing: Math.PI }, // facing PI = north (-Z)
+  wallHeight: 4.4,
+  rooms: {
+    dough: { x0: -16, x1: -6, z0: -14, z1: -2, door: [-11, -2] }, // door = centre of its opening
+    kitchen: { x0: -16, x1: 16, z0: -14, z1: 6 },
+    front: { x0: -16, x1: 16, z0: 6, z1: 14, door: [14, 6], street: [12, 14] },
+  },
+  // Outside: sidewalk, a two-lane road with traffic, the far sidewalk; walls of neighbouring
+  // buildings and invisible fences keep the player on the street.
+  outside: { x0: -40, x1: 40, walk: 20, road: [20, 30], z1: 36, lanes: [22.6, 27.4], cars: 4, carSpeed: 9 },
+  island: { x0: -2, x1: 9, z: -6, depth: 2.2, top: 1.06 }, // the long prep table
+  prep: 3.4, // x of the prep spot on the island (roll, sauce, cheese happen here)
+  oven: { x: 12.6, z: -11.2 },
+  counter: { x0: -4, x1: 8, z: 6, top: 1.08, sell: [2, 4.9] }, // pass-through window to the front
+  queue: [[-1.6, 7.6], [2, 7.6], [5.6, 7.6]], // where customers wait (front side)
+  bell: { x: -3.3, price: 250, mult: 5, cooldown: 45 }, // VIP bell on the counter: next customer pays 5x
+  board: { x: -15.86, z: 1.6 }, // upgrades board on the west wall
+  // The conveyor line (conveyor.js): a feeder in the dough room drops dough on the belt (and the
+  // player can place dough at `load`); it runs through the dough room's east wall (`wall`) under
+  // the machines, then slides into a crate at the end. The belt is free; every machine costs $
+  // (never gems), bought in this order from the green build pad at `pad` or in the shop (B).
+  conveyorPad: { x: -9.2, z: 3.6 }, // where the next build pad shows
+  conveyor: { x0: -9.4, x1: -0.2, z: -4.2, top: 0.95, width: 1.04, wall: -6, load: -8.1, crate: 0.38, crateMax: 3, gap: 0.98, every: 6, capacity: 5, speed: 1.5, desc: 'Brings dough to the table by itself' },
+  machines: [
+    { id: 'press', name: 'Dough Press', price: 150, x: -5.2, desc: 'Stamps dough flat right on the belt' },
+    { id: 'sauce', name: 'Sauce Spinner', price: 300, x: -4.15, desc: 'Spins sauce onto pressed bases' },
+    { id: 'cheese', name: 'Cheese Dropper', price: 500, x: -3.1, desc: 'Rains cheese onto sauced bases' },
+    { id: 'oven', name: 'Conveyor Oven', price: 900, x: -1.45, bake: 4, desc: 'Bakes pizzas on the belt: they land in the crate ready to sell' },
+  ],
+  pile: { x0: -15.4, x1: -6.6, z0: -13.6, z1: -6.2, low: 0.45, high: 2.5 },
+  startCash: 75,
+  doughStart: 1503,
+  pizzaPrice: 50,
+  toppingsBonus: 30,
+  goldenChance: 0.06, // share of pile dough that is golden (3x price)
+  goldenMult: 3,
+  bake: 6, // s in the oven
+  // Prep mode (prep.js): how much work each step takes.
+  prepWork: { sauceDone: 0.86, cheeseDone: 0.8, cheeseMin: 260, pourRate: 110 },
+  streak: { step: 0.1, max: 2, window: 60 }, // +step per sale in a row within `window` s
+  dig: 0.5, // s to dig a dough ball out without the scoop
+  reach: 3.3, // m to use something
+  magnetReach: 11,
+  autoReturn: 5, // m: a finished item flies back to empty hands within this range
+  refill: 5, // s before a grabbed pile ball is replaced from the chute
+  clock: { start: 8 * 60, end: 24 * 60, minutesPerSecond: 2.5 }, // in-game minutes per real second (midnight = next day)
+  goal: (day) => ({ count: day * 2, reward: day * 300 }), // daily "sell N pizzas" quest
+  cashMult: { step: 0.25, every: 150, max: 2.5 }, // +step every `every` s of play
+  customers: { first: 0.5, every: [7, 14], walk: 3 },
+  maxDropped: 6,
+  // Anomalies (anomaly.js): fake customers caught with the free shotgun. The first one after your
+  // first sale is the tutorial (never attacks). Later ones are a `chance` share of customers.
+  anomaly: { chance: 0.12, patience: 32, reward: 100, wrongPenalty: 50, headshotMult: 1.5, steal: 0.15, stealMax: 500, fireCooldown: 0.75, range: 40, hitRadius: 0.55 },
+  // Shotgun feel (shooting.js): buckshot pellets + cone, view kick (rad), hit-stop (real s) and
+  // slow motion (real s at slowScale, easing back) when an anomaly is hit.
+  shoot: { pellets: 8, spread: 0.05, recoil: 0.075, hitStop: 0.075, slowmo: 0.55, slowScale: 0.28 },
+  // Night (night.js): from `start` until midnight the lights die down and things come in. Each kind
+  // first shows up on the night number in `unlock`. Survive one = +$ (x cash multiplier). Revives
+  // are bought with $ only (never gems/Robux): one free revive per night, packs, or the pass.
+  night: {
+    start: 18 * 60,
+    firstEvent: 7, // s after nightfall
+    gap: [12, 20], // s between events
+    unlock: { shadow: 1, faceless: 2, watcher: 3 },
+    surviveReward: 120,
+    nightBonus: 400, // x night number, at midnight
+    lights: 0.4, // ceiling lights at night (1 = day)
+    faceless: { warn: 10, walk: 2.6, chase: 7.2, catchR: 1.4, seeR: 5, sight: 16, peek: 5, maxT: 70 },
+    shadow: { emerge: 1.4, dur: 10, crawl: 1.5, orbit: 2.4, moving: 0.7, grace: 0.45, lunge: 13, catchR: 1.2, hitR: 0.9 },
+    watcher: { open: 1.6, dur: 13, drain: 0.34, refill: 0.2, cone: 0.9, pull: 0.32 },
+    down: 20, // s on the floor before you bleed out
+    safe: 4, // s of grace after getting back up
+    revive: { packCount: 3, packPrice: 1200, passPrice: 7500 },
+  },
+  upgrades: [
+    { id: 'scoop', name: 'Dough Scoop', price: 400, desc: 'Grab dough instantly' },
+    { id: 'magnet', name: 'Dough Magnet', price: 1500, desc: 'Pull dough to you from across the room' },
+    { id: 'vacuum', name: 'Dough Vacuum', price: 4000, desc: 'Rolling, sauce and cheese go 50% faster, oven too' },
+    { id: 'toppings', name: 'Pepperoni Pack', price: 2500, desc: '+$30 per pizza, pepperoni on top' },
+    { id: 'mixer', name: 'Golden Mixer', price: 25000, desc: '2x cash for every pizza' },
+  ],
+}
 export const SPAWN_FACING = Math.PI // yaw the character faces on spawn (PI = toward -Z)
+
+// --- Traffic (lobby/traffic.js) --------------------------------------------------
+// Cars never hurt: a hit launches the player in a comic arc (player.js launch + main.js hit reaction).
+export const TRAFFIC = {
+  cars: 7,
+  speed: [13, 21], // m/s
+  respawnDelay: [0.8, 4.5], // s before a car re-enters its tunnel
+  spawnGrace: 5, // s after load before cars may hit
+  hitCooldown: 1.6, // s after a launch the player cannot be hit again
+  launch: { up: 12.5, forward: 0.8, side: 4.5 }, // m/s, forward = fraction of car speed
+  stun: 0.9, // s lying dazed after landing
+  hitStop: 0.09, // s of freeze-frame on impact
+  shake: 0.55, // camera shake strength on impact
+}
 
 // --- Player modes (modes.js) -------------------------------------------------
 // 'character' = third-person chase cam with the avatar on screen.
@@ -55,7 +180,7 @@ export const PLAYER_DIMS = { radius: 0.75, height: 1.8 } // capsule the characte
 
 // --- Look ------------------------------------------------------------------
 export const RENDER = { exposure: 1.0 }
-export const FOG = { near: 170, far: 650 }
+export const FOG = { near: 120, far: 420 }
 // The two lighting moods lighting.js blends between (key N toggles).
 export const TIME_OF_DAY = {
   transition: 2.5, // s to blend day <-> night
@@ -77,19 +202,19 @@ export const TIME_OF_DAY = {
     exposure: 0.95,
   },
   night: {
-    zenith: '#050b22',
-    horizon: '#24345e',
+    zenith: '#02040d',
+    horizon: '#0b1530',
     sunColor: '#9fb4ff', // the moon
-    sunIntensity: 0.55,
-    sunElevation: 38,
-    sunAzimuth: -60,
-    hemiSky: '#3a4c80',
-    hemiGround: '#1a1a22',
-    hemiIntensity: 0.35,
-    envIntensity: 0.25,
+    sunIntensity: 0.7,
+    sunElevation: 48,
+    sunAzimuth: -35,
+    hemiSky: '#8a94b4',
+    hemiGround: '#2c3a2c',
+    hemiIntensity: 1.25,
+    envIntensity: 0.8,
     lampIntensity: 30,
     stars: 1,
-    exposure: 1.15,
+    exposure: 1.3,
   },
 }
 export const LIGHT = {
@@ -147,14 +272,14 @@ export const TOUCH = {
 // --- Camera (camera.js) -------------------------------------------------------
 export const CAMERA = {
   fov: 70,
-  near: 0.1,
-  far: 1200,
-  startPitch: 0.14, // radians above the horizon (low chase cam)
+  near: 0.3, // raised from 0.1: more depth precision, no z-fighting on layered ground decals
+  far: 900,
+  startPitch: 0.5, // radians above the horizon (high chase cam, like the reference lobby)
   minPitch: -0.35,
   maxPitch: 1.25,
   firstPersonPitch: 1.45, // |pitch| limit looking up/down in player mode
   eyeHeight: 0.92, // eye height as a fraction of player height (player mode)
-  distance: 12.4, // resting boom length, m
+  distance: 11, // resting boom length, m
   minDistance: 2.5, // wheel in past this enters player mode
   maxDistance: 26,
   followLerp: 14, // 1/s: the one smoothing stage, on the point the camera follows

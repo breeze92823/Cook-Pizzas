@@ -143,6 +143,9 @@
   width: var(--side);
   height: var(--side);
 }
+body.mode-locked .touch-btn.mode {
+  display: none; /* the pizzeria is first person only */
+}
 .touch-btn.mode {
   top: 0;
   right: calc((var(--jump) - var(--side)) / 2);

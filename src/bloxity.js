@@ -381,3 +381,94 @@ export function requestFullscreen(on) {
     // Ignore.
   }
 }
+
+// --- Multiplayer helpers (src/net/) ----------------------------------------
+// The raw Bloxity JWT, sent in the join options: the game server verifies it with the API
+// (/v1/auth/game-token/verify) and never trusts an id the client claims. '' = guest.
+export function getToken() {
+  try {
+    return sdk()?.auth?.getToken?.() || ''
+  } catch {
+    return ''
+  }
+}
+
+// What the others need to draw this player: the equipped ids (never URLs, per the docs), the
+// body proportions and the outfit key, as one JSON string ('' for the default look).
+export function lookJson() {
+  if (!authState.user) return ''
+  const equipped = getEquippedAvatar()
+  if (!equipped) return ''
+  let outfitKey = ''
+  try {
+    outfitKey = sdk()?.avatar?.getOutfitKey?.() || ''
+  } catch {
+    // Older SDK builds have no outfit keys.
+  }
+  const json = JSON.stringify({ equipped, proportions: getProportions() || null, outfitKey })
+  return json.length <= 3000 ? json : JSON.stringify({ equipped })
+}
+
+// Another player's composed skin (face / shirt / pants / makeup drawn on) from their replicated
+// equipped ids; null lets avatar/loader.js build the URL by hand.
+export function getSkinTextureUrlFor(equipped) {
+  try {
+    const url = sdk()?.avatar?.getSkinTextureUrlFor?.(equipped)
+    return typeof url === 'string' && url ? url : null
+  } catch {
+    return null
+  }
+}
+
+// The signed-in player's Bloxity friend ids (friends-only pads). [] for guests / offline.
+export async function friendIds() {
+  try {
+    const list = (await sdk()?.social?.getFriends?.()) || []
+    return list.map((f) => f?._id).filter((id) => typeof id === 'string' && id)
+  } catch {
+    return []
+  }
+}
+
+// "Friend joined" toasts in the portal: every player is reported (non-friends make no toast).
+// `already` = they were in the room before we joined.
+export function reportPlayer(username, already) {
+  if (!username) return
+  try {
+    const game = sdk()?.game
+    if (already) game?.playerInRoom?.(username)
+    else game?.playerJoined?.(username)
+  } catch {
+    // Ignore.
+  }
+}
+
+// Boxity draws the chat box itself; the game only shows bubbles over heads. fn({ userId,
+// username, text, isGif, isLocalPlayer }). Returns an unsubscribe.
+export function onChatMessage(fn) {
+  try {
+    const off = sdk()?.chat?.onMessage?.((m) => {
+      try {
+        fn(m)
+      } catch (err) {
+        console.warn('[bloxity] chat listener threw', err)
+      }
+    })
+    if (typeof off === 'function') return off
+  } catch {
+    // No chat in this SDK build.
+  }
+  return () => {}
+}
+
+// A chat bubble over `target` (three.js Object3D), drawn by the SDK; { remove() } or null.
+export function attachChatBubble(THREE, target, message, height = 2.6) {
+  try {
+    const chat = sdk()?.chat
+    if (!chat?.attachBubble) return null
+    const text = chat.bubbleText ? chat.bubbleText(message) : String(message?.text || '')
+    return chat.attachBubble(THREE, target, text, { seconds: chat.bubbleSeconds || 4, height }) || null
+  } catch {
+    return null
+  }
+}

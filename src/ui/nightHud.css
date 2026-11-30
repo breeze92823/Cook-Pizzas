@@ -1,0 +1,123 @@
+/* Night layer (nightHud.js). Inside #hud: --u is 1/100 of 1920 px, .t is outlined Fredoka. */
+#hud .night-fx, #hud .night-ui { position: absolute; inset: 0; pointer-events: none; display: none; }
+body.in-kitchen #hud .night-fx, body.in-kitchen #hud .night-ui { display: block; }
+#hud .night-ui svg { display: block; width: 100%; height: 100%; }
+
+/* ---- fx (under the HUD) ---- */
+#hud .n-noise { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; image-rendering: pixelated; mix-blend-mode: screen; }
+#hud .n-bands i {
+  position: absolute; left: 0; right: 0; top: 0; height: 2vh; opacity: 0;
+  background: rgba(150, 150, 150, 0.6);
+  background-image: repeating-linear-gradient(90deg, rgba(255,255,255,0.12) 0 2px, rgba(0,0,0,0.12) 2px 5px, rgba(255,255,255,0.05) 5px 9px);
+  box-shadow: 0 0 6px rgba(0,0,0,0.4);
+}
+#hud .n-vig { position: absolute; inset: 0; opacity: 0; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 38%, rgba(20,0,0,0.65) 78%, rgba(0,0,0,0.95) 100%); }
+#hud .n-flash { position: absolute; inset: 0; opacity: 0; --fa: 1; }
+#hud .n-flash.on { animation: n-flash 0.5s ease-out forwards; }
+
+/* locker vents: dark metal all round, slats across a window in the middle */
+#hud .n-slats { position: absolute; inset: 0; display: none; --shade: 0; }
+#hud .n-slats.on { display: block; animation: n-in 0.35s ease-out; }
+#hud .n-slats > div { position: absolute; background: linear-gradient(180deg, #23262c, #121418 60%, #0b0c0f); }
+#hud .n-vtop { left: 0; right: 0; top: 0; height: 30vh; box-shadow: inset 0 -1.2vh 1.6vh rgba(0,0,0,0.7); }
+#hud .n-vbot { left: 0; right: 0; bottom: 0; height: 30vh; box-shadow: inset 0 1.2vh 1.6vh rgba(0,0,0,0.7); }
+#hud .n-vl { left: 0; top: 30vh; bottom: 30vh; width: 22vw; }
+#hud .n-vr { right: 0; top: 30vh; bottom: 30vh; width: 22vw; }
+#hud .n-slats .n-vent {
+  left: 22vw; right: 22vw; top: 30vh; bottom: 30vh;
+  background: repeating-linear-gradient(180deg, transparent 0 3.4vh, #0d0f12 3.4vh 4.1vh, #2e323a 4.1vh 4.6vh, #08090b 4.6vh 6.6vh);
+  box-shadow: inset 0 0 4vh calc(1vh + var(--shade) * 6vh) rgba(0,0,0,calc(0.55 + var(--shade) * 0.4));
+}
+
+/* ---- ui (over the HUD) ---- */
+#hud .night-ui .t { --s: #3a0006; }
+#hud .n-late {
+  position: absolute; left: 50%; top: 43%; transform: translate(-50%, -50%); opacity: 0;
+  font-size: min(calc(var(--u) * 4.4), 7.4vw); color: #ff4a5a; letter-spacing: 0.02em; text-align: center; white-space: nowrap;
+  filter: drop-shadow(0 0 calc(var(--u) * 0.8) rgba(255, 30, 40, 0.55));
+}
+#hud .n-late.on { opacity: 1; animation: n-late 0.9s cubic-bezier(.2,1.4,.4,1), n-jitter 0.12s steps(2) infinite 0.9s; }
+#hud .n-cue {
+  position: absolute; left: 50%; top: 75%; transform: translate(-50%, -50%); opacity: 0;
+  font-size: min(calc(var(--u) * 5), 8vw); color: #ff5262; letter-spacing: 0.02em; white-space: nowrap;
+  filter: drop-shadow(0 0 calc(var(--u) * 1) rgba(255, 30, 40, 0.6));
+}
+#hud .n-cue.on { opacity: 1; animation: n-cue 0.45s cubic-bezier(.2,1.8,.4,1); }
+#hud .n-whisper {
+  position: absolute; left: 50%; top: 36%; transform: translate(-50%, -50%); opacity: 0; transition: opacity 1.2s;
+  font: 300 min(calc(var(--u) * 5.2), 9vw) / 1 'Montserrat', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+  color: #f2f2f2; letter-spacing: 0.02em; white-space: nowrap; text-shadow: 0 0 calc(var(--u) * 1.5) rgba(0,0,0,0.9);
+}
+#hud .n-whisper.on { opacity: 1; animation: n-breathe 3s ease-in-out infinite; }
+#hud .n-meter { position: absolute; right: calc(var(--u) * 1.4); top: calc(var(--u) * 1.4); display: none; align-items: center; gap: calc(var(--u) * 0.6); }
+#hud .n-meter.on { display: flex; animation: n-in 0.3s ease-out; }
+#hud .n-meter i { width: calc(var(--u) * 2.6); height: calc(var(--u) * 1.6); }
+#hud .n-mbar { width: calc(var(--u) * 8); height: calc(var(--u) * 1.1); border-radius: 99px; background: rgba(20, 20, 28, 0.7); overflow: hidden; border: calc(var(--u) * 0.12) solid rgba(0,0,0,0.6); }
+#hud .n-mfill { height: 100%; width: 100%; background: linear-gradient(#7dff62, #2eb21b); transition: width 0.1s; }
+#hud .n-meter.low .n-mfill { background: linear-gradient(#ff7a6a, #d8202a); animation: n-blink 0.4s steps(2) infinite; }
+#hud .n-leave {
+  position: absolute; left: 50%; bottom: calc(var(--u) * 5.5); transform: translateX(-50%); display: none; pointer-events: auto;
+  min-width: 44px; min-height: 44px; padding: calc(var(--u) * 0.9) calc(var(--u) * 2.6); border-radius: calc(var(--u) * 1.2);
+  background: linear-gradient(#e9eef8, #9aa6c4); border: calc(var(--u) * 0.25) solid #1b2236; box-shadow: 0 calc(var(--u) * 0.35) 0 #10162a;
+}
+#hud .n-leave.on { display: block; animation: n-in 0.4s ease-out; }
+#hud .n-leave .t { font-size: calc(var(--u) * 3); color: #fff; --s: #1b2236; }
+body.night-hidden #hud .k-cross, body.night-hidden #hud .k-bar, body.night-hidden #hud .k-fire, body.night-hidden #hud .prompt { display: none !important; }
+
+/* YOU'RE DOWN */
+#hud .n-down {
+  position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: calc(var(--u) * 0.8);
+  background: radial-gradient(ellipse at center, rgba(70, 0, 8, 0.25), rgba(30, 0, 4, 0.75)); pointer-events: auto; z-index: 45;
+}
+#hud .n-down.on { display: flex; animation: n-in 0.6s ease-out; }
+#hud .n-d1 { font-size: min(calc(var(--u) * 7), 12vw); color: #ff5262; animation: n-throb 1.2s ease-in-out infinite; }
+#hud .n-d2 { font-size: min(calc(var(--u) * 6), 11vw); --s: #1b1230; }
+#hud .n-dbar { width: min(calc(var(--u) * 38), 86vw); height: calc(var(--u) * 1.7); border-radius: 99px; background: #1a1424; border: calc(var(--u) * 0.2) solid #000; overflow: hidden; }
+#hud .n-dfill { height: 100%; background: linear-gradient(#ff8a8a, #e8323a); width: 100%; }
+#hud .n-keep { display: flex; align-items: center; gap: calc(var(--u) * 0.8); margin-top: calc(var(--u) * 0.4); }
+#hud .n-keep i { width: calc(var(--u) * 4); height: calc(var(--u) * 4); }
+#hud .n-keep .t { font-size: calc(var(--u) * 2.4); --s: #1b1230; }
+#hud .n-keeprow { display: flex; gap: calc(var(--u) * 4); flex-wrap: wrap; justify-content: center; }
+#hud .n-kcash { font-size: calc(var(--u) * 3.2); color: #4cf04a; --s: #0b3a08; }
+#hud .n-kmult { font-size: calc(var(--u) * 3.2); color: #ffd23a; --s: #4a2a00; }
+#hud .n-kday { font-size: calc(var(--u) * 3.2); --s: #1b1230; }
+#hud .n-revive {
+  display: flex; align-items: center; gap: calc(var(--u) * 1.4); margin-top: calc(var(--u) * 1.2);
+  min-height: 44px; padding: calc(var(--u) * 1.2) calc(var(--u) * 4) calc(var(--u) * 1.2) calc(var(--u) * 2.4); border-radius: calc(var(--u) * 1.6);
+  background: linear-gradient(#9bff6a, #3ed020 55%, #22a512); border: calc(var(--u) * 0.3) solid #0d3a08;
+  box-shadow: 0 calc(var(--u) * 0.45) 0 #0b2e06, inset 0 calc(var(--u) * 0.25) 0 rgba(255,255,255,0.45);
+  animation: n-pulse 1.1s ease-in-out infinite;
+}
+#hud .n-revive i { width: calc(var(--u) * 5); height: calc(var(--u) * 4.5); }
+#hud .n-revive .t { font-size: min(calc(var(--u) * 4.6), 8vw); --s: #0d3a08; }
+#hud .n-revive:disabled { filter: grayscale(1) brightness(0.7); animation: none; }
+#hud .n-buy { display: flex; gap: calc(var(--u) * 1.4); margin-top: calc(var(--u) * 2.4); flex-wrap: wrap; justify-content: center; }
+#hud .n-buy button { min-height: 44px; padding: calc(var(--u) * 0.7) calc(var(--u) * 2.2); border-radius: calc(var(--u) * 1.1); border: calc(var(--u) * 0.25) solid; }
+#hud .n-pack { background: linear-gradient(#ff6a6a, #d8202a); border-color: #5a0006 !important; box-shadow: 0 calc(var(--u) * 0.3) 0 #3a0004; }
+#hud .n-pass { background: linear-gradient(#ffe27a, #f2a71a); border-color: #6a3a00 !important; box-shadow: 0 calc(var(--u) * 0.3) 0 #4a2a00; }
+#hud .n-buy .t { font-size: calc(var(--u) * 2.2); }
+#hud .n-pack .t { --s: #5a0006; }
+#hud .n-pass .t { --s: #6a3a00; }
+#hud .n-buy button:disabled { filter: grayscale(0.7) brightness(0.75); }
+#hud .n-dnote { font-size: calc(var(--u) * 1.6); opacity: 0.85; --s: #1b1230; }
+body.night-down #hud .kitchen-ui, body.night-down #hud .prompt { visibility: hidden; }
+body.night-event #hud .k-alert, body.night-event #hud .k-notify { display: none !important; }
+
+@media (orientation: portrait) {
+  #hud .n-late { top: 40%; }
+  #hud .n-cue { top: 70%; }
+  #hud .n-meter { top: calc(var(--top) + var(--u) * 2); }
+  #hud .n-leave { bottom: calc(var(--u) * 6 + 150px); }
+  #hud .n-vl, #hud .n-vr { width: 8vw; }
+  #hud .n-slats .n-vent { left: 8vw; right: 8vw; }
+}
+
+@keyframes n-flash { 0% { opacity: var(--fa); } 100% { opacity: 0; } }
+@keyframes n-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes n-late { 0% { transform: translate(-50%, -50%) scale(1.6); opacity: 0; filter: blur(8px); } 60% { opacity: 1; filter: blur(0); } 100% { transform: translate(-50%, -50%) scale(1); } }
+@keyframes n-jitter { 0% { transform: translate(-50%, -50%) translate(0.6px, -0.4px); } 100% { transform: translate(-50%, -50%) translate(-0.6px, 0.5px); } }
+@keyframes n-cue { 0% { transform: translate(-50%, -50%) scale(1.7); opacity: 0; } 100% { transform: translate(-50%, -50%) scale(1); opacity: 1; } }
+@keyframes n-breathe { 0%, 100% { opacity: 0.75; letter-spacing: 0.02em; } 50% { opacity: 1; letter-spacing: 0.05em; } }
+@keyframes n-blink { 0% { opacity: 1; } 100% { opacity: 0.45; } }
+@keyframes n-throb { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+@keyframes n-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.05); } }

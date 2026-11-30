@@ -141,6 +141,7 @@ export function createLighting(scene, renderer, preset) {
 
   // --- Day/night blend ---
   let night = 0 // 0 = day, 1 = night
+  let dimmer = 1 // 0..1 multiplier on the lights (flicker / power cuts at night in the kitchen)
   let target = 0
   const dir = new Vector3()
   const tmpA = new Vector3()
@@ -158,9 +159,9 @@ export function createLighting(scene, renderer, preset) {
     mix('sunColor', sun.color)
     mix('hemiSky', hemi.color)
     mix('hemiGround', hemi.groundColor)
-    sun.intensity = lerp(D.sunIntensity, N.sunIntensity, t)
-    hemi.intensity = lerp(D.hemiIntensity, N.hemiIntensity, t)
-    scene.environmentIntensity = lerp(D.envIntensity, N.envIntensity, t)
+    sun.intensity = lerp(D.sunIntensity, N.sunIntensity, t) * dimmer
+    hemi.intensity = lerp(D.hemiIntensity, N.hemiIntensity, t) * (0.25 + 0.75 * dimmer)
+    scene.environmentIntensity = lerp(D.envIntensity, N.envIntensity, t) * (0.2 + 0.8 * dimmer)
     renderer.toneMappingExposure = lerp(D.exposure, N.exposure, t)
     stars.material.opacity = lerp(D.stars, N.stars, t)
     // Sun and moon are different directions: slerp-ish via normalised lerp of the two.
@@ -190,8 +191,25 @@ export function createLighting(scene, renderer, preset) {
       apply()
       bakeEnvironment(night)
     },
+    // Blend (over TIME_OF_DAY.transition) toward night or day.
+    blendNight(on) {
+      target = on ? 1 : 0
+    },
+    // Scales sun / sky light right now (1 = normal). Cheap: no environment re-bake.
+    setDimmer(k) {
+      if (Math.abs(k - dimmer) < 0.004) return
+      dimmer = k
+      apply()
+    },
     toggleDayNight() {
       target = target === 1 ? 0 : 1
+    },
+    // Jump straight to night or day (the lobby starts at night).
+    setNight(on) {
+      target = on ? 1 : 0
+      night = target
+      apply()
+      bakeEnvironment(night)
     },
     setShadows(next) {
       sun.castShadow = next.shadows
