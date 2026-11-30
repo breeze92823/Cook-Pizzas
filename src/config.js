@@ -68,16 +68,23 @@ export const KITCHEN = {
   island: { x0: -2, x1: 9, z: -6, depth: 2.2, top: 1.06 }, // the long prep table
   prep: 3.4, // x of the prep spot on the island (roll, sauce, cheese happen here)
   oven: { x: 12.6, z: -11.2 },
+  // The walk-in cold room behind the kitchen's back wall (coldroom.js). The Boss is trapped inside:
+  // its door (`door` = x range of the opening in the north wall) is packed solid with dough.
+  // Freeing The Boss (rescue.js): `burn` s of flamethrower on the door; he pays you back `reward`
+  // ($ + Wins, about half the Flamethrower) and a permanent `raise` on every pizza's price, so the
+  // rescue earns itself back within a day or two of play. Kept through rebirths.
+  boss: { burn: 4.5, reach: 3.8, reward: { cash: 1500, wins: 300 }, raise: 0.15, doorway: { x: 9.5, z: -14.75 } },
+  coldRoom: { x0: 6.5, x1: 12.5, z0: -19.5, h: 3.4, door: [8.6, 10.4], doorH: 2.8, boss: { x: 9.5, z: -16.2 }, temp: '-18°C' },
   counter: { x0: -4, x1: 8, z: 6, top: 1.08, sell: [2, 4.9] }, // pass-through window to the front
   queue: [[-1.6, 7.6], [2, 7.6], [5.6, 7.6]], // where customers wait (front side)
   bell: { x: -3.3, price: 250, mult: 5, cooldown: 45, autoReserve: 4 }, // VIP bell on the counter: next customer pays 5x (VIP Sign rings it while you hold autoReserve x its price)
   board: { x: -15.86, z: 1.6 }, // upgrades board on the west wall
   // The conveyor line (conveyor.js): a feeder in the dough room drops dough on the belt (and the
   // player can place dough at `load`); it runs through the dough room's east wall (`wall`) under
-  // the machines, then slides into a crate at the end. The belt is free; every machine costs $
+  // the machines, then slides into a crate at the end. The belt and every machine cost $
   // (never gems), bought in this order from the green build pad at `pad` or in the shop (B).
   conveyorPad: { x: -9.2, z: 3.6 }, // where the next build pad shows
-  conveyor: { x0: -9.4, x1: -0.2, z: -4.2, top: 0.95, width: 1.04, wall: -6, load: -8.1, crate: 0.38, crateMax: 3, gap: 0.98, every: 6, capacity: 5, speed: 1.5, desc: 'Brings dough to the table by itself' },
+  conveyor: { price: 100, x0: -9.4, x1: -0.2, z: -4.2, top: 0.95, width: 1.04, wall: -6, load: -8.1, crate: 0.38, crateMax: 3, gap: 0.98, every: 6, capacity: 5, speed: 1.5, desc: 'Brings dough to the table by itself' },
   machines: [
     { id: 'press', name: 'Dough Press', price: 150, x: -5.2, desc: 'Stamps dough flat right on the belt' },
     { id: 'sauce', name: 'Sauce Spinner', price: 300, x: -4.15, desc: 'Spins sauce onto pressed bases' },
@@ -85,7 +92,7 @@ export const KITCHEN = {
     { id: 'oven', name: 'Conveyor Oven', price: 900, x: -1.45, bake: 4, desc: 'Bakes pizzas on the belt: they land in the crate ready to sell' },
   ],
   pile: { x0: -15.4, x1: -6.6, z0: -13.6, z1: -6.2, low: 0.45, high: 2.5 },
-  startCash: 75,
+  startCash: 0,
   doughStart: 1503,
   pizzaPrice: 50,
   toppingsBonus: 30,
@@ -115,6 +122,7 @@ export const KITCHEN = {
   dig: 0.5, // s to dig a dough ball out without the scoop
   reach: 3.3, // m to use something
   magnetReach: 11,
+  vacuumReach: 22, // the whole dough room
   autoReturn: 5, // m: a finished item flies back to empty hands within this range
   refill: 5, // s before a grabbed pile ball is replaced from the chute
   clock: { start: 8 * 60, end: 24 * 60, minutesPerSecond: 2.5 }, // in-game minutes per real second (midnight = next day)
@@ -160,10 +168,16 @@ export const KITCHEN = {
   },
   // Kitchen shop, in price order. `rate` = more customers (adds to the arrival rate).
   upgrades: [
-    { id: 'scoop', name: 'Dough Scoop', price: 400, desc: 'Grab dough instantly' },
-    { id: 'magnet', name: 'Dough Magnet', price: 1500, desc: 'Pull dough to you from across the room' },
+    // Tools (the shop's TOOLS tab): one grab takes `dough` balls (the spares ride in your dough bag
+    // and come to your hands one by one); `wins` = the same tool for Wins instead of $ (never gems).
+    { id: 'scoop', name: 'Dough Scoop', price: 400, tool: true, dough: 3, desc: 'Scoops up 3 dough at once.' },
+    { id: 'magnet', name: 'Dough Magnet', price: 1500, wins: 1500, tool: true, dough: 6, desc: 'Pulls in 6 dough from further away.' },
+    // Story item (KITCHEN.boss): melts the dough plugging the cold room door so The Boss walks free.
+    // The reference sold it for Robux; here it is $ (or Wins), priced as the first big goal after the
+    // starter upgrades. Shown on its own card in the TOOLS tab, not in the upgrades grid.
+    { id: 'flamethrower', name: 'Flamethrower', price: 3000, wins: 2000, flame: true, desc: 'DESTROY THE DOUGH! Melt the cold room door and free The Boss.' },
     { id: 'sign', name: 'Neon Sign', price: 2000, desc: 'Customers come 25% more often', rate: 0.25 },
-    { id: 'vacuum', name: 'Dough Vacuum', price: 4000, desc: 'Rolling, sauce and cheese go 50% faster, oven too' },
+    { id: 'vacuum', name: 'Dough Vacuum', price: 4000, wins: 2500, tool: true, dough: 12, desc: 'Sucks up 12 dough from across the room.', extra: 'Prep + oven 50% faster too' },
     { id: 'safe', name: 'Cash Safe', price: 8000, desc: 'Keep 85% of your cash if the night gets you (instead of 50%)' },
     { id: 'ads', name: 'Billboard Ad', price: 12000, desc: 'Customers come 25% more often', rate: 0.25 },
     { id: 'autobell', name: 'VIP Sign', price: 15000, desc: 'Rings the VIP bell for you whenever it is ready' },
@@ -191,7 +205,7 @@ export const KITCHEN = {
 export const PROGRESS = {
   saveKey: 'cookpizzas.profile',
   saveEvery: 10, // s between server saves (only when changed), plus on tab hide
-  startWins: 1000,
+  startWins: 0,
   winsPerCash: 0.01, // 1 Win per $100 earned in the kitchen
   nightWins: 25, // x night number, at dawn after surviving
   goalWins: 40, // x day, on a daily goal
@@ -298,13 +312,44 @@ export const COSMETICS = {
     { id: 'gold', em: '🟨', name: 'Gold Box', price: 2500, color: '#ffcc33' },
   ],
 }
-// Classes (lobby Classes post): bought with Wins, one equipped; each has a real perk.
+// Classes (lobby Classes screen, ui/classScreen.js): you SPIN for one with Wins (never gems, see
+// ../CLAUDE.md); every class you roll is yours forever, one is equipped. `chance` = % per spin (the
+// lobby server rolls them: keep the ids + odds in step with the backend's CLASS_ODDS). Exclusive
+// classes are never rolled: they are bought outright with Wins (`price`).
+// Perk keys (progress.js perks()): speed (walk), work (prep + bake), oven, cash (x money), golden
+// (x golden dough chance), rate (+customer rate), vip (+VIP mult), bellCd (s), freeRevives,
+// start ($ at the start of every kitchen day). `outfit` (outfits.js): shirt / sleeves / pants
+// colours, a head piece, extra details, or a full-body costume.
+export const CLASS_RARITY = {
+  common: { name: 'COMMON', color: '#e9eefb', bg: ['#555d80', '#2d3352'], glow: '#c9d3ff' },
+  uncommon: { name: 'UNCOMMON', color: '#a8ff7a', bg: ['#6be04a', '#26a02a'], glow: '#5dff5a' },
+  rare: { name: 'RARE', color: '#8fd6ff', bg: ['#4aa8ff', '#1f5fe0'], glow: '#59d8ff' },
+  legendary: { name: 'LEGENDARY', color: '#ffe066', bg: ['#ffd84a', '#f0a51a'], glow: '#ffe14a' },
+  mythic: { name: 'MYTHIC', color: '#ff9a9a', bg: ['#ff5a5a', '#c81e2e'], glow: '#ff4a5a' },
+  exclusive: { name: 'EXCLUSIVE', color: '#ffd84a', bg: ['#ff7ad0', '#d6339a'], glow: '#ff6ad8' },
+}
 export const CLASSES = [
-  { id: 'Deliverer', em: '🛵', cost: 0, perk: 'Walk 10% faster', speed: 1.1 },
-  { id: 'Chef', em: '👨‍🍳', cost: 1500, perk: 'Prep and bake 15% faster', work: 1.15 },
-  { id: 'Pizza Guy', em: '🍕', cost: 3000, perk: '+10% cash per pizza', cash: 1.1 },
-  { id: 'The Boss', em: '👑', cost: 12000, perk: 'VIPs pay 7x, VIP bell 15s faster', vip: 2, bellCd: 15 },
+  { id: 'Deliverer', rarity: 'common', chance: 50.45, icon: 'cap', ability: 'Fast Delivery', perk: 'Run 15% faster round the kitchen', speed: 1.15, cash: 1.05, start: 50,
+    outfit: { shirt: '#d92b2b', pants: '#1c1c22', head: 'cap', details: ['logo'] } },
+  { id: 'Chef', rarity: 'uncommon', chance: 30, icon: 'chef', ability: 'Lucky Hands', perk: 'Prep and bake 15% faster, more golden dough', work: 1.15, golden: 1.5, cash: 1.1, start: 100,
+    outfit: { shirt: '#f4f4f4', pants: '#1c1c22', head: 'chef', details: ['buttons'] } },
+  { id: 'Pizza Guy', rarity: 'rare', chance: 15, icon: 'box', ability: 'Box Master', perk: 'Customers come 15% more often', rate: 0.15, cash: 1.2, start: 150,
+    outfit: { shirt: '#d8dadf', sleeves: false, pants: '#7ab6e8', head: 'box', details: ['logo'] } },
+  { id: 'The Boss', rarity: 'legendary', chance: 4.5, icon: 'fedora', ability: 'Big Spender', perk: 'VIPs pay 2x more, VIP bell 15s faster', vip: 2, bellCd: 15, cash: 1.3, start: 250,
+    outfit: { shirt: '#22232a', pants: '#16161b', head: 'fedora', details: ['tie', 'stripes'] } },
+  { id: 'Master Chef', rarity: 'mythic', chance: 0.05, icon: 'toque', ability: 'Perfect Touch', perk: 'Prep and bake 30% faster, 2x golden dough, oven 20% faster', work: 1.3, oven: 1.2, golden: 2, cash: 1.75, start: 1000,
+    outfit: { shirt: '#c81e2e', pants: '#16161b', head: 'toque', details: ['goldButtons'] } },
+  // Exclusive: bought with Wins (a fair, slightly high price), yours forever.
+  { id: 'Gingerbread Man', rarity: 'exclusive', price: 30000, icon: 'ginger', ability: 'Sugar Rush', perk: 'Walk 20% faster, 3x golden dough', speed: 1.2, golden: 3, cash: 1.5, start: 300,
+    outfit: { full: 'ginger' } },
+  { id: 'Penguin', rarity: 'exclusive', price: 22000, icon: 'penguin', ability: 'Ice Cold Oven', perk: 'Your oven bakes 40% faster, walk 10% faster', oven: 1.4, speed: 1.1, cash: 1.4, start: 250,
+    outfit: { full: 'penguin' } },
+  { id: 'The Anomaly', rarity: 'exclusive', price: 45000, icon: 'anomaly', ability: 'Night Stalker', perk: '+1 free revive every night, customers come 10% more often', freeRevives: 1, rate: 0.1, cash: 1.6, start: 400,
+    outfit: { full: 'anomaly' } },
 ]
+// Spins: price in Wins; the x3 spin rolls three times (all three are yours) and shows the best.
+// A class you already own pays `dupeWins` back per roll.
+export const CLASS_SPIN = { price: 750, triplePrice: 2250, dupeWins: 75, revealSeconds: 2.6 }
 // Lobby shop (Wins only). Every item does something; owned forever.
 // Perk keys: cash (x pizza price), flat (+$ per pizza), oven (x bake speed), rate (+customer rate),
 // golden (x golden dough chance), vip (+VIP multiplier), freeRevives (+free revives per night),
@@ -595,4 +640,27 @@ export function coerceSetting(key, raw) {
   if (spec.type === 'enum') return spec.values.includes(value) ? value : spec.def
   const n = Number(value)
   return clamp(Number.isFinite(n) ? n : Number(spec.def), spec.min, spec.max)
+}
+
+// --- Intro cutscene (src/cutscene.js) ----------------------------------------------------------
+// Plays every time a run starts from the lobby pads (solo or team), before the kitchen is yours.
+// Shots in order; `t` = seconds each. Positions are kitchen-local (KITCHEN.origin is added), the
+// camera moves `from` -> `to` while looking `look` -> `lookTo`. Boss lines type out letter by letter
+// (`cps` characters a second). SKIP needs every chef in the kitchen (server `skipIntro` vote).
+export const INTRO = {
+  bars: 0.115, // letterbox bar height (share of the screen) on wide screens
+  fade: 0.35, // s of black between shots
+  cps: 16,
+  bossName: 'The Boss',
+  // after you freed him, the boss shot uses these lines instead (and the dough shot is dropped)
+  freedLines: ['Welcome back, chef!', 'That raise is still yours. Go sell some pizza!'],
+  // ...shot from the kitchen, since he now stands in the doorway facing you
+  freedShot: { from: [9.5, 1.05, -11.4], to: [9.5, 1.25, -12.2], look: [9.5, 2.0, -14.75], lookTo: [9.5, 2.1, -14.75] },
+  shots: [
+    { id: 'street', t: 4.2, from: [-15, 0.9, 25], to: [-9.5, 1.05, 24.6], look: [2, 3.3, 14.5], lookTo: [3, 3.0, 14.5], fov: 62 },
+    { id: 'poster', t: 4.6, from: [4.2, 2.6, 15.15], to: [4.2, 1.5, 15.05], look: [4.2, 2.55, 14.03], lookTo: [4.2, 1.45, 14.03], fov: 48 },
+    { id: 'boss', t: 6.6, from: [9.5, 0.85, -18.7], to: [9.5, 1.1, -18.0], look: [9.5, 2.05, -16.2], lookTo: [9.5, 2.1, -16.2], fov: 58, lines: ['Someone... HELP!', 'C-c-cold... the dough sealed the door!'] },
+    { id: 'dough', t: 2.6, from: [9.2, 1.75, -16.9], to: [9.5, 1.6, -16.0], look: [9.6, 1.35, -14.2], lookTo: [9.5, 1.4, -14.2], fov: 60 },
+    { id: 'player', t: 3.2, from: [-5.4, 2.55, 5.6], to: [-5.0, 2.4, 5.5], look: [-2.5, 2.25, 0.8], lookTo: [-2.3, 2.15, 0.6], fov: 58, say: "LET'S COOK!" },
+  ],
 }

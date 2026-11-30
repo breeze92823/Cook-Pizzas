@@ -110,7 +110,7 @@ function noise({ dur = 0.2, vol = 0.3, type = 'lowpass', f = 1200, to = null, q 
 }
 
 function startAmbient() {
-  // Low night wind + a bed of crickets (quiet, loops forever).
+  // Low night wind + traffic rumble (quiet, loops forever).
   const wind = ctx.createBufferSource()
   wind.buffer = noiseBuf
   wind.loop = true
@@ -136,22 +136,7 @@ function startAmbient() {
   rl.connect(rg)
   rg.connect(master)
   rumble.start()
-  const crick = ctx.createOscillator()
-  crick.type = 'sine'
-  crick.frequency.value = 4300
-  const cg = ctx.createGain()
-  cg.gain.value = 0
-  const lfo = ctx.createOscillator()
-  lfo.type = 'square'
-  lfo.frequency.value = 9
-  const lg = ctx.createGain()
-  lg.gain.value = 0.006
-  lfo.connect(lg)
-  lg.connect(cg.gain)
-  crick.connect(cg)
-  cg.connect(master)
-  crick.start()
-  lfo.start()
+  // (The old 4.3 kHz cricket oscillator was removed: it was a constant, piercing high-pitched whine.)
   ambient = { rg, rl }
 }
 

@@ -1,0 +1,75 @@
+/* Intro cutscene (cutscene.js): letterbox bars, black dips, SKIP n/N. */
+.intro {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  font-family: 'Fredoka', system-ui, sans-serif;
+  /* bar height: --bar on wide screens, never more than ~9% of the width on tall phones */
+  --h: min(var(--bar, 11.5vh), 9vw);
+}
+.intro.on {
+  display: block;
+}
+.intro-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: var(--h);
+  background: #000;
+  animation: intro-bar-in 0.45s ease-out both;
+}
+.intro-top {
+  top: 0;
+  transform-origin: top;
+}
+.intro-bottom {
+  bottom: 0;
+  transform-origin: bottom;
+}
+@keyframes intro-bar-in {
+  from {
+    transform: scaleY(0);
+  }
+}
+.intro-fade {
+  position: absolute;
+  inset: 0;
+  background: #000;
+  opacity: 1;
+}
+.intro-skip {
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  position: absolute;
+  right: calc(clamp(10px, 2vw, 32px) + env(safe-area-inset-right, 0px));
+  bottom: calc(clamp(8px, 1.4vh, 18px) + env(safe-area-inset-bottom, 0px));
+  min-height: 44px;
+  min-width: 44px;
+  padding: clamp(6px, 1.1vmin, 14px) clamp(16px, 2.6vmin, 40px);
+  border: clamp(3px, 0.35vmin, 5px) solid #1b1230;
+  border-radius: clamp(12px, 1.6vmin, 22px);
+  background: linear-gradient(#ffe35a 0%, #ffcf2a 55%, #f2a50f 100%);
+  box-shadow: inset 0 -0.5vmin 0 #d88a00, 0 0.5vmin 0 rgba(0, 0, 0, 0.45);
+  color: #fff;
+  font: 700 clamp(18px, 3.4vmin, 46px) / 1 'Fredoka', 'Arial Black', sans-serif;
+  letter-spacing: 0.02em;
+  -webkit-text-stroke: clamp(1.5px, 0.3vmin, 3.5px) #1b1230;
+  paint-order: stroke fill;
+  text-shadow: 0 0.3vmin 0 #1b1230;
+  cursor: pointer;
+}
+.intro-skip:active {
+  transform: translateY(2px);
+}
+.intro-skip.voted {
+  filter: saturate(0.4) brightness(0.9);
+}
+/* the HUD and touch controls step aside while it plays */
+body.cutscene #hud,
+body.cutscene .touch-root,
+body.cutscene .pad-panel {
+  visibility: hidden !important;
+}

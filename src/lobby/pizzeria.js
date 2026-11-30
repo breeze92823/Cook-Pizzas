@@ -423,10 +423,6 @@ export function buildPizzeria(scene, fx, { shadows = true, lights = true } = {})
     pads,
     rewards: { x: RW.x, z: RW.z },
     state,
-    // Parks an NPC on a pad (counts toward its queue).
-    occupy(padIndex, delta) {
-      pads[padIndex].occupants = Math.max(0, pads[padIndex].occupants + delta)
-    },
     update(dt, t, player, events) {
       sliceAnchor.rotation.z = Math.sin(t * 0.8) * 0.045 - 0.12
       sliceAnchor.position.y = H + 8.6 + Math.sin(t * 1.1) * 0.18

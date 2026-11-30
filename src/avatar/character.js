@@ -97,15 +97,23 @@ function dress(bones) {
     hair: mat({ color: HAIR }),
   }))
 
-  bones.spine1.add(part(geo.torso, m.suit, 0, TORSO_Y, 0))
+  const torso = part(geo.torso, m.suit, 0, TORSO_Y, 0)
+  torso.name = 'default_torso' // same names as the real rig (class outfits fit over them)
+  bones.spine1.add(torso)
   for (const arm of bones.arms) {
     const mesh = part(geo.arm, m.suit, 0, ARM_Y, ARM_Z)
     mesh.name = arm.name === 'ArmL1' ? 'default_arm_L' : 'default_arm_R' // same names as the real rig, so themes can re-skin arms
     arm.add(mesh)
   }
-  for (const leg of bones.legs) leg.add(part(geo.leg, m.suit, 0, LEG_Y, 0))
+  for (const leg of bones.legs) {
+    const mesh = part(geo.leg, m.suit, 0, LEG_Y, 0)
+    mesh.name = leg.name === 'LegL1' ? 'default_leg_L' : 'default_leg_R'
+    leg.add(mesh)
+  }
 
-  bones.neck1.add(part(geo.head, m.skin, 0, HEAD_Y, 0))
+  const head = part(geo.head, m.skin, 0, HEAD_Y, 0)
+  head.name = 'default_head'
+  bones.neck1.add(head)
   bones.neck1.add(part(geo.hairTop, m.hair, 0, HEAD_Y * 1.7, -0.04))
   bones.neck1.add(part(geo.hairBack, m.hair, 0, HEAD_Y * 1.15, -0.28))
 }

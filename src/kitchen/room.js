@@ -6,6 +6,7 @@ import { bake } from '../bake.js'
 import { boxGeo, paintAsphalt, pillSign, SCHEMES, tex } from '../lobby/kit.js'
 import { paintPlanks, paintTiles } from '../textures.js'
 import { goldenMixer } from './mixer.js'
+import { buildColdRoom } from './coldroom.js'
 import { brickOven, cabinetRow, ceilingLight, cheeseBowl, fridge, lockers, materials, prepTable, rollingPin, sauceBottle, shelfUnit, sink, wallClock } from './models.js'
 import { apartment, booth, giantSlice, peel, picture, pineTree, plant, streetLamp } from './props.js'
 
@@ -52,35 +53,58 @@ function paintSign(text) {
   return t
 }
 
+// "Now hiring" poster in the front window; the cutscene's close-up reads its RULE #1.
 function paintPoster() {
   const c = document.createElement('canvas')
-  c.width = 256
-  c.height = 340
+  c.width = 512
+  c.height = 680
   const x = c.getContext('2d')
-  x.fillStyle = '#fbf8f0'
-  x.fillRect(0, 0, 256, 340)
-  x.strokeStyle = '#d33'
-  x.lineWidth = 8
-  x.strokeRect(8, 8, 240, 324)
-  x.textAlign = 'center'
-  x.fillStyle = '#d42a2a'
-  x.font = '700 40px Fredoka, "Arial Black", sans-serif'
-  x.fillText('NOW', 128, 60)
-  x.fillText('HIRING!', 128, 104)
-  x.fillStyle = '#d9913f'
-  x.beginPath()
-  x.arc(128, 170, 44, 0, Math.PI * 2)
-  x.fill()
-  x.fillStyle = '#ffcd4a'
-  x.beginPath()
-  x.arc(128, 170, 36, 0, Math.PI * 2)
-  x.fill()
-  x.fillStyle = '#222'
-  x.font = '700 28px Fredoka, sans-serif'
-  x.fillText('PIZZA COOK', 128, 250)
-  x.font = '500 18px Fredoka, sans-serif'
-  x.fillText('Start today! Ask inside.', 128, 282)
-  return new CanvasTexture(c)
+  const t = new CanvasTexture(c)
+  const draw = () => {
+    x.fillStyle = '#fbf8f0'
+    x.fillRect(0, 0, 512, 680)
+    x.strokeStyle = '#e0261c'
+    x.lineWidth = 14
+    x.strokeRect(14, 14, 484, 652)
+    x.textAlign = 'center'
+    x.textBaseline = 'alphabetic'
+    x.fillStyle = '#d42a2a'
+    x.font = '700 72px Fredoka, "Arial Black", sans-serif'
+    x.fillText('NOW', 256, 104)
+    x.fillText('HIRING!', 256, 180)
+    x.fillStyle = '#d9913f'
+    x.beginPath()
+    x.arc(256, 268, 64, 0, Math.PI * 2)
+    x.fill()
+    x.fillStyle = '#ffcd4a'
+    x.beginPath()
+    x.arc(256, 268, 52, 0, Math.PI * 2)
+    x.fill()
+    x.fillStyle = '#c8321e'
+    for (const [px, py] of [[236, 250], [276, 256], [256, 292], [230, 284], [282, 286]]) {
+      x.beginPath()
+      x.arc(px, py, 9, 0, Math.PI * 2)
+      x.fill()
+    }
+    x.fillStyle = '#2a2230'
+    x.font = '700 46px Fredoka, "Arial Black", sans-serif'
+    x.fillText('PIZZA COOK', 256, 392)
+    x.fillStyle = '#5e4a5e'
+    x.font = '600 34px Fredoka, sans-serif'
+    x.fillText('Start today! Ask inside.', 256, 446)
+    x.fillStyle = '#e6d6b8'
+    x.fillRect(70, 474, 372, 5)
+    x.fillStyle = '#2a1f2e'
+    x.font = '700 40px Fredoka, "Arial Black", sans-serif'
+    x.fillText('RULE #1: Never serve', 256, 540)
+    x.fillText('anyone who looks...', 256, 590)
+    x.fillStyle = '#c0141a'
+    x.fillText('wrong.', 256, 640)
+    t.needsUpdate = true
+  }
+  draw()
+  document.fonts?.load?.('700 46px Fredoka').then(draw).catch(() => {})
+  return t
 }
 
 export function buildRoom(scene, { shadows = true } = {}) {
@@ -220,7 +244,8 @@ export function buildRoom(scene, { shadows = true } = {}) {
   const fz = R.front.z1
   // outer walls (outside faces are brick)
   wall('x', -14, -16, -6, [], 'concrete', { neg: 'brick', pos: 'concrete' })
-  wall('x', -14, -6, 16, [], 'kitchen', { neg: 'brick', pos: 'kitchen' })
+  const cr = K.coldRoom
+  wall('x', -14, -6, 16, [[cr.door[0], cr.door[1], 0, cr.doorH]], 'kitchen', { neg: 'brick', pos: 'kitchen' })
   wall('z', -16, -14, -2, [], 'concrete', { neg: 'brick', pos: 'concrete' })
   wall('z', -16, -2, 6, [], 'kitchen', { neg: 'brick', pos: 'kitchen' })
   wall('z', -16, 6, fz, [], 'kitchen', { neg: 'brick', pos: 'diner' })
@@ -539,7 +564,7 @@ export function buildRoom(scene, { shadows = true } = {}) {
 
   // build pads: the conveyor, then each machine; index.js shows only the next one to build
   const pc = K.conveyorPad
-  const builds = [{ name: 'Conveyor', price: 0 }, ...K.machines]
+  const builds = [{ name: 'Conveyor', price: K.conveyor.price }, ...K.machines]
   const pads = builds.map((c) => {
     const padGroup = new Group()
     padGroup.position.set(c.pad?.x ?? pc.x, 0, c.pad?.z ?? pc.z)
@@ -594,6 +619,9 @@ export function buildRoom(scene, { shadows = true } = {}) {
   sellSign.sprite.position.set(ct.sell[0], 3.45, ct.z - 0.2)
   root.add(sellSign.sprite)
 
+  // --- Cold room (behind the back wall; The Boss is trapped inside) -------------------------------------------------------
+  const coldRoom = buildColdRoom(root, stat, solid, T)
+
   // --- Bake the static set ----------------------------------------------------------------------------------------------
   const baked = bake(stat, shadows)
   baked.traverse((o) => {
@@ -621,5 +649,6 @@ export function buildRoom(scene, { shadows = true } = {}) {
     slice,
     solid,
     mixer,
+    coldRoom,
   }
 }

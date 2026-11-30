@@ -1,6 +1,6 @@
 import './hud.css'
 import { sfx } from '../audio.js'
-import { ACHIEVEMENTS, BOOK, CLASSES, COSMETICS, PROGRESS, QUESTS, SHOP_ITEMS } from '../config.js'
+import { ACHIEVEMENTS, BOOK, COSMETICS, PROGRESS, QUESTS, SHOP_ITEMS } from '../config.js'
 import {
   achievementProgress,
   buyCosm,
@@ -27,7 +27,7 @@ import {
 // The lobby HUD (DOM over the canvas), built from the reference screenshots. Every price is in
 // Wins (progress.js); gems are not used anywhere (see CLAUDE.md).
 
-const SVG = {
+export const SVG = {
   gem: `<svg viewBox="0 0 100 100"><defs><linearGradient id="gg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6c9ff"/><stop offset=".5" stop-color="#b45cf5"/><stop offset="1" stop-color="#6a22c9"/></linearGradient></defs><path d="M50 4 86 30 74 90H26L14 30Z" fill="url(#gg)" stroke="#2c0f66" stroke-width="5" stroke-linejoin="round"/><path d="M50 4 38 30h24ZM14 30h72M38 30 26 90M62 30l12 60M38 30l12 60 12-60" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="3"/><path d="M26 22 44 10 38 30Z" fill="#fff" opacity=".7"/></svg>`,
   cap: `<svg viewBox="0 0 100 80"><path d="M12 56C10 26 30 10 52 10s36 16 36 40Z" fill="#e0262b" stroke="#5a0a10" stroke-width="5" stroke-linejoin="round"/><path d="M52 10c-8 14-8 30-4 40" fill="none" stroke="#5a0a10" stroke-width="3" opacity=".5"/><path d="M48 52c18-2 40-2 48 10-18 8-44 6-60-2Z" fill="#c31820" stroke="#5a0a10" stroke-width="5" stroke-linejoin="round"/><circle cx="52" cy="12" r="6" fill="#ffd24a" stroke="#5a0a10" stroke-width="3"/><path d="M26 28c6-8 16-12 26-12" stroke="#fff" stroke-opacity=".5" stroke-width="5" fill="none" stroke-linecap="round"/></svg>`,
   basket: `<svg viewBox="0 0 100 100"><path d="M26 42 40 12M74 42 60 12" stroke="#8f1a22" stroke-width="7" stroke-linecap="round" fill="none"/><path d="M8 40h84l-10 48H18Z" fill="#e0262b" stroke="#5a0a10" stroke-width="5" stroke-linejoin="round"/><path d="M32 46l4 36M50 46v36M68 46l-4 36M16 62h68" stroke="#fff" stroke-width="5" stroke-linecap="round" opacity=".85"/><rect x="6" y="34" width="88" height="12" rx="6" fill="#ff5d63" stroke="#5a0a10" stroke-width="5"/></svg>`,
@@ -45,7 +45,7 @@ const fmtDur = (s) => {
 }
 
 // onCosm(): a cosmetic was bought / equipped (main.js re-dresses the hat, the kitchen re-tints).
-export function createHud({ onPlay, onRole, onCosm } = {}) {
+export function createHud({ onPlay, onRole, onCosm, onClasses } = {}) {
   const root = document.createElement('div')
   root.id = 'hud'
   root.innerHTML = `
@@ -97,6 +97,7 @@ export function createHud({ onPlay, onRole, onCosm } = {}) {
   let open = null
   const winsHtml = (n) => `<span class="wins">${SVG.coin}${n.toLocaleString()}</span>`
   function show(html, bind) {
+    panel.className = 'panel'
     panel.innerHTML = html + `<button class="close hit" id="hud-close">Close</button>`
     veil.classList.add('on')
     open = bind || true
@@ -232,36 +233,18 @@ export function createHud({ onPlay, onRole, onCosm } = {}) {
       },
     )
   }
-  function classesPanel() {
+  // NIGHT TITLES (from the Classes screen): which title the name tag shows. The classes
+  // themselves live in ui/classScreen.js.
+  function titlesPanel() {
     const titleCards = PROGRESS.nightTitles.map((t) => {
       const have = P.titles.includes(t.title)
       const on = P.title === t.title
       return `<div class="card ${on ? 'sel' : ''}"><div class="em">${have ? '🌙' : '🔒'}</div><div class="t" style="font-size:inherit">${t.title}</div>${kdesc(have ? 'Night title' : `Survive night ${t.night}`)}<button class="go hit" data-title="${t.title}" ${have ? '' : 'disabled'}>${on ? 'Shown' : have ? 'Show' : 'Locked'}</button></div>`
     })
     show(
-      `<h2 class="t">CLASSES</h2><p class="sub">Pick your role: each one has a perk. Your Wins: ${winsHtml(P.wins)}</p><div class="grid">${CLASSES.map((c) => {
-        const have = P.classes.includes(c.id)
-        return `<div class="card ${P.role === c.id ? 'sel' : ''}"><div class="em">${c.em}</div><div class="t" style="font-size:inherit">${c.id}</div>${kdesc(c.perk)}${have ? '<span>Unlocked</span>' : winsHtml(c.cost)}<button class="go hit" data-id="${c.id}" ${!have && P.wins < c.cost ? 'disabled' : ''}>${P.role === c.id ? 'Equipped' : have ? 'Equip' : 'Unlock'}</button></div>`
-      }).join('')}</div>
-      <h3 class="t" style="font-size:inherit;margin:0.6em 0 0.3em">NIGHT TITLES</h3>
+      `<h2 class="t">NIGHT TITLES</h2><p class="sub">Survive nights to unlock a title for your name tag</p>
       <div class="grid">${titleCards.join('')}<div class="card ${P.title ? '' : 'sel'}"><div class="em">🧢</div><div class="t" style="font-size:inherit">Class name</div>${kdesc('Show your class instead')}<button class="go hit" data-title="">${P.title ? 'Show' : 'Shown'}</button></div></div>`,
       () => {
-        panel.querySelectorAll('.go[data-id]').forEach((b) =>
-          b.addEventListener('click', () => {
-            const c = CLASSES.find((x) => x.id === b.dataset.id)
-            if (!P.classes.includes(c.id)) {
-              if (!spendWins(c.cost)) return
-              P.classes.push(c.id)
-            }
-            P.role = c.id
-            saveProgress()
-            refresh()
-            onRole?.()
-            sfx.coin()
-            toast(`${c.id}: ${c.perk}`)
-            classesPanel()
-          }),
-        )
         panel.querySelectorAll('.go[data-title]').forEach((b) =>
           b.addEventListener('click', () => {
             P.title = b.dataset.title
@@ -269,12 +252,13 @@ export function createHud({ onPlay, onRole, onCosm } = {}) {
             refresh()
             onRole?.()
             sfx.click()
-            classesPanel()
+            titlesPanel()
           }),
         )
       },
     )
   }
+  const classesPanel = () => (onClasses ? onClasses() : titlesPanel())
   function rewardText(r) {
     return [r.wins ? `${r.wins.toLocaleString()} Wins` : '', r.revives ? `${r.revives} revive${r.revives > 1 ? 's' : ''}` : '', r.boost ? `${Math.round(r.boost / 60)} min 2x cash` : ''].filter(Boolean).join(' + ')
   }
@@ -346,7 +330,6 @@ export function createHud({ onPlay, onRole, onCosm } = {}) {
   }
   $('hud-limited').onclick = shopPanel
   $('hud-play').onclick = () => {
-    sfx.start()
     onPlay?.()
   }
   window.addEventListener('keydown', (e) => {
@@ -392,6 +375,7 @@ export function createHud({ onPlay, onRole, onCosm } = {}) {
     el: root,
     toast,
     openClasses: classesPanel,
+    openTitles: titlesPanel,
     openStreak: streakPanel,
     openStats: statsPanel,
     isPanelOpen: () => !!open,

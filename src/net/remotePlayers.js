@@ -13,6 +13,7 @@ import { applyProportions, attachEquippedAccessories } from '../avatar/loader.js
 import { disposeAnimator, makeAnimator } from '../avatar/animator.js'
 import { nameTag } from '../lobby/npcs.js'
 import { dressHat } from '../hats.js'
+import { dressOutfit } from '../outfits.js'
 
 const lerp = (a, b, t) => a + (b - a) * t
 function lerpAngle(a, b, t) {
@@ -57,6 +58,7 @@ class Remote {
     disposeAnimator(this.animator)
     this.avatar = next
     this.group.add(next)
+    dressOutfit(next, this.outfit) // class outfit (reads the bind pose first)
     this.animator = makeAnimator(next)
     dressHat(next, this.hat)
   }
@@ -97,6 +99,10 @@ class Remote {
       this.group.add(this.tag)
     }
     this.hold = s.hold
+    if ((s.outfit || '') !== (this.outfit || '')) {
+      this.outfit = s.outfit || ''
+      dressOutfit(this.avatar, this.outfit)
+    }
     if ((s.hat || '') !== (this.hat || '')) {
       this.hat = s.hat || ''
       dressHat(this.avatar, this.hat)

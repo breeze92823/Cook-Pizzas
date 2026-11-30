@@ -197,6 +197,10 @@ export function makeHuman(look = randomLook()) {
         p.add(box(), shade(top, 0.9), sx * 0.075, 0.05, 0.112, 0.05, 0.2, 0.03, 0, 0, 0)
       }
       p.add(box(), '#cfd2d8', 0.08, 0.13, 0.122, 0.006, 0.18, 0.006) // zip
+    } else if (L.style === 'chef') {
+      // double-breasted chef coat: stand collar + two rows of black buttons
+      p.add(torus(0.06, 0.02), topD, 0, 0.26, 0.012, 1, 1, 0.8, Math.PI / 2 + 0.25)
+      for (const sx of [-0.045, 0.045]) for (const y of [0.16, 0.08, 0.0]) p.add(sph(), '#1a1a1c', sx, y, 0.124, 0.011)
     } else if (L.style === 'sweater') {
       p.add(torus(0.06, 0.02), topD, 0, 0.26, 0.012, 1, 1, 0.8, Math.PI / 2 + 0.25)
       for (const y of [0.02, 0.1]) p.add(cyl(), shade(top, 1.2), 0, y, 0, 0.198, 0.018, 0.125) // knit stripes
@@ -304,6 +308,11 @@ export function makeHuman(look = randomLook()) {
       p.add(dome(), L.hatColor, 0, HY + 0.03, -0.005, 0.127, 0.14, 0.135, -0.12)
       p.add(cyl(), shade(L.hatColor, 0.85), 0, HY + 0.045, -0.004, 0.13, 0.04, 0.138, -0.12)
       p.add(sphLo(), '#ffffff', 0, HY + 0.175, -0.03, 0.04)
+    } else if (L.hat === 'chef') {
+      p.add(cyl(), '#ffffff', 0, HY + 0.12, -0.005, 0.122, 0.12, 0.13)
+      p.add(sph(), '#ffffff', 0, HY + 0.235, -0.005, 0.16, 0.1, 0.165)
+      p.add(sph(), '#f2f2f2', 0.06, HY + 0.25, 0.02, 0.09, 0.07, 0.09)
+      p.add(sph(), '#f2f2f2', -0.06, HY + 0.25, -0.02, 0.09, 0.07, 0.09)
     } else if (L.hat === 'crown') {
       s.add(cyl(), '#ffd23a', 0, HY + 0.135, -0.01, 0.1, 0.05, 0.1)
       for (let i = 0; i < 6; i++) {

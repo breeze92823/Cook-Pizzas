@@ -187,18 +187,10 @@ export function createNpcs(scene, fx, traffic, pizzeria) {
     return npc
   }
 
-  // --- The crowd ---------------------------------------------------------------------------------
+  // --- Lobby characters --------------------------------------------------------------------------
+  // No bots: everyone else in the lobby is a real player (net/remotePlayers.js). The only
+  // character here is the Classes vendor post, which is a shop, not a player.
   spawn(LOOKS.classes, 'Classes', { x: classes.x, z: classes.z, yaw: Math.PI / 2, kind: 'stand', interact: true, action: 'classes' })
-  const padNpcs = [
-    [0, LOOKS.chef, 'sage_luv', 0],
-    [1, LOOKS.chefB, 'Cool_Chef88', -1.1],
-    [1, LOOKS.chefC, 'Nikko_', 1.1],
-    [2, LOOKS.deliverer, 'PoggyDelivers', 0],
-  ]
-  for (const [pi, look, name, dz] of padNpcs) {
-    spawn(look, name, { x: PADS.x, z: PADS.z[pi] + dz, yaw: Math.PI / 2, kind: 'pad', pad: pi })
-    pizzeria.occupy(pi, 1)
-  }
   const zonePick = (zone) => {
     const z = ZONES[zone]
     for (let i = 0; i < 12; i++) {
@@ -208,21 +200,6 @@ export function createNpcs(scene, fx, traffic, pizzeria) {
     }
     return null
   }
-  const wanderers = [
-    [LOOKS.boss, 'belen_boss', 'plaza'],
-    [LOOKS.guy, 'Noah_Pizza', 'plaza'],
-    [LOOKS.chefB, 'amialyxx', 'plaza'],
-    [LOOKS.delivererB, 'fry_rider', 'plaza'],
-    [LOOKS.chef, 'cat_lover_09', 'plaza'],
-    [LOOKS.chefC, 'Dough_Dan', 'front'],
-    [LOOKS.deliverer, 'ZoomZoom', 'front'],
-  ]
-  for (const [look, name, zone] of wanderers) {
-    const p = zonePick(zone) ?? [-20, 0]
-    spawn(look, name, { x: p[0], z: p[1], zone })
-  }
-  // two jaywalkers who cross the road every so often (and sometimes get a surprise)
-  for (const npc of list.slice(-2)) npc.kind = 'jay'
 
   const startFly = (npc, car, power) => {
     npc.fly = { t: 0, spin: rnd(7, 11) * (Math.random() < 0.5 ? -1 : 1), tumble: 0 }

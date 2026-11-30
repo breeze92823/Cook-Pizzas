@@ -1,4 +1,4 @@
-import { ACHIEVEMENTS, BOOK, CLASSES, COSMETICS, KITCHEN, PROGRESS, QUESTS, SEASONS, SHOP_ITEMS, WEEKLY_ITEMS } from './config.js'
+import { ACHIEVEMENTS, BOOK, CLASS_SPIN, CLASSES, COSMETICS, KITCHEN, PROGRESS, QUESTS, SEASONS, SHOP_ITEMS, WEEKLY_ITEMS } from './config.js'
 
 // The one save behind every screen. `P` is the profile (Wins, streak, chest, classes, perks,
 // rebirths, titles, lifetime stats); `S` is the kitchen run (cash, upgrades, day, ...; kitchen/
@@ -53,6 +53,7 @@ export function profileDefaults() {
     streakBest: 0,
     lastSeen: 0, // ms, for the Manager's away pay
     earnRate: 0, // average $ per minute of kitchen play (the Manager pays a share)
+    outfitOn: true, // wear the equipped class's outfit (Classes screen "Wear outfit")
   }
 }
 export function kitchenDefaults() {
@@ -62,6 +63,8 @@ export function kitchenDefaults() {
     day: 1,
     minutes: KITCHEN.clock.start,
     dough: KITCHEN.doughStart,
+    bag: 0, // spare dough carried by the Scoop / Magnet / Vacuum (bagGold of them golden)
+    bagGold: 0,
     sold: 0,
     today: 0,
     todayEarn: 0,
@@ -75,6 +78,7 @@ export function kitchenDefaults() {
     revivePass: false,
     rating: KITCHEN.rating.start, // pizzeria stars 1..5
     recipeSel: '', // recipe picked on the HUD ('' = the best owned, 'plain' = none)
+    bossFreed: false, // The Boss walked out of the cold room (rescue.js): his raise applies forever
     tut: '', // first-time tutorial: '' -> 'buy' (after the first sale) -> 'done'
     dayStats: { sold: 0, earned: 0, wins: 0, stars: 0, best: 0, perfect: 0 }, // today, for the summary
   }
@@ -102,6 +106,8 @@ function fixProfile(p) {
   for (const k of ['stats', 'streak', 'quests', 'cosm']) p[k] = { ...d[k], ...(p[k] && typeof p[k] === 'object' ? p[k] : {}) }
   for (const k of ['counts', 'book', 'regulars']) if (!p[k] || typeof p[k] !== 'object' || Array.isArray(p[k])) p[k] = {}
   for (const k of ['achievements', 'bookClaimed', 'cosmOwned', 'owned', 'classes', 'titles']) if (!Array.isArray(p[k])) p[k] = []
+  if (!CLASSES.some((c) => c.id === p.role)) p.role = 'Deliverer'
+  p.classes = p.classes.filter((id) => CLASSES.some((c) => c.id === id))
   return p
 }
 function loadKitchen() {
@@ -306,7 +312,7 @@ export function weekly(now = Date.now()) {
 
 // --- Perks: the equipped class + every owned shop / weekly item --------------------------------------
 export function perks() {
-  const out = { speed: 1, work: 1, oven: 1, cash: 1, flat: 0, rate: 0, golden: 1, vip: 0, bellCd: 0, freeRevives: 0, trail: false }
+  const out = { speed: 1, work: 1, oven: 1, cash: 1, flat: 0, rate: 0, golden: 1, vip: 0, bellCd: 0, freeRevives: 0, trail: false, start: 0 }
   const cls = CLASSES.find((c) => c.id === P.role)
   const items = [cls, ...SHOP_ITEMS.filter((i) => P.owned.includes(i.id)), ...WEEKLY_ITEMS.filter((i) => P.owned.includes(i.id))]
   for (const it of items) {
@@ -322,9 +328,63 @@ export function perks() {
     if (it.bellCd) out.bellCd += it.bellCd
     if (it.freeRevives) out.freeRevives += it.freeRevives
     if (it.trail) out.trail = true
+    if (it.start) out.start += it.start
   }
   return out
 }
+
+// --- Classes (ui/classScreen.js): spin with Wins, every rolled class owned forever, one equipped ---
+export const classOf = (id) => CLASSES.find((c) => c.id === id) ?? CLASSES[0]
+export const ownsClass = (id) => id === 'Deliverer' || P.classes.includes(id)
+export const spinnable = () => CLASSES.filter((c) => c.chance)
+// "Better" = more money (the % every class shows).
+export const classBetter = (a, b) => (classOf(a).cash || 1) > (classOf(b).cash || 1)
+// The best of a list of rolls (ties: the rarer one, i.e. later in CLASSES).
+export const bestRoll = (rolls) => rolls.reduce((best, id) => (classOf(id).cash >= classOf(best).cash ? id : best), rolls[0])
+// Offline roll (no server): the same odds the lobby server uses.
+export function rollClassLocal() {
+  let r = Math.random() * 100
+  for (const c of spinnable()) if ((r -= c.chance) < 0) return c.id
+  return CLASSES[0].id
+}
+// Pays for a spin (Wins): false when short.
+export const paySpin = (count) => spendWins(count === 3 ? CLASS_SPIN.triplePrice : CLASS_SPIN.price)
+// Adds the rolled classes: returns { fresh: [new ids], dupes, refund (Wins paid back for dupes) }.
+export function grantRolls(rolls) {
+  const fresh = []
+  let dupes = 0
+  for (const id of rolls) {
+    if (!CLASSES.some((c) => c.id === id && c.chance)) continue
+    if (ownsClass(id) || fresh.includes(id)) dupes++
+    else fresh.push(id)
+  }
+  for (const id of fresh) P.classes.push(id)
+  if (!P.classes.includes('Deliverer')) P.classes.unshift('Deliverer')
+  const refund = dupes * CLASS_SPIN.dupeWins
+  P.wins += refund
+  count('spins', rolls.length)
+  save()
+  return { fresh, dupes, refund }
+}
+export function buyClass(id) {
+  const c = CLASSES.find((x) => x.id === id)
+  if (!c || !c.price || ownsClass(id) || !spendWins(c.price)) return false
+  P.classes.push(id)
+  save()
+  return true
+}
+export function equipClass(id) {
+  if (!ownsClass(id)) return false
+  P.role = id
+  save()
+  return true
+}
+export function setOutfitOn(on) {
+  P.outfitOn = !!on
+  save()
+}
+// The outfit everyone sees: the equipped class id, or '' with "Wear outfit" off.
+export const wornOutfit = () => (P.outfitOn !== false ? classOf(P.role).id : '')
 
 // --- Rebirth -------------------------------------------------------------------------------------------
 export const rebirthPrice = () => PROGRESS.rebirth.base + PROGRESS.rebirth.step * P.rebirths

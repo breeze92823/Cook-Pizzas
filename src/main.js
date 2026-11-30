@@ -25,6 +25,9 @@ import { createPads } from './net/pads.js'
 import { createPadPanel } from './ui/padPanel.js'
 import * as progress from './progress.js'
 import { dressHat } from './hats.js'
+import { dressOutfit } from './outfits.js'
+import { createClassScreen } from './ui/classScreen.js'
+import { createIntro } from './cutscene.js'
 
 // Boot order: Bloxity SDK -> renderer -> Rapier (async wasm) -> ground + sky + lighting,
 // player body -> avatar (async, swaps in when ready) -> loop. The SDK is optional at every step.
@@ -132,6 +135,7 @@ function setAvatar(next) {
   disposeAnimator(animator)
   avatar = next
   playerGroup.add(avatar)
+  dressOutfit(avatar, progress.wornOutfit()) // class outfit (reads the bind pose first)
   animator = makeAnimator(avatar)
   dressHat(avatar, progress.P.cosm.hat)
 }
@@ -171,9 +175,17 @@ bloxity.onProportionsChanged(() => {
 bloxity.onRespawnRequest(() => respawnHere())
 
 // --- HUD, hit reaction, interaction ------------------------------------------------------------
-// The name tag title and the class's walk speed follow the profile (classes, titles, rebirths).
+// The name tag title, the class outfit and the class's walk speed follow the profile (classes,
+// titles, rebirths).
+let wornOutfit = progress.wornOutfit()
 function applyProfile() {
   player.speedMult = progress.perks().speed
+  const outfit = progress.wornOutfit()
+  if (outfit !== wornOutfit) {
+    wornOutfit = outfit
+    dressOutfit(avatar, outfit)
+    net.send('outfit', { outfit })
+  }
   const next = progress.tagTitle()
   if (next === roleTitle) return
   roleTitle = next
@@ -181,10 +193,13 @@ function applyProfile() {
   net.send('title', { title: roleTitle })
 }
 const hud = createHud({
+  // The PLAY button never starts a run by itself: a run only starts from a lobby slot (pad), so it
+  // takes you to the slots instead.
   onPlay() {
-    playSolo()
+    goToSlots()
   },
   onRole: () => applyProfile(),
+  onClasses: () => openClasses(),
   // a hat / kitchen theme / box was bought or equipped
   onCosm() {
     dressHat(avatar, progress.P.cosm.hat)
@@ -277,7 +292,31 @@ function transition(fn) {
     setTimeout(() => (fade.style.opacity = '0'), 60)
   }, 300)
 }
-function enterKitchen() {
+// The intro cutscene (cutscene.js) plays on every run start from the pads; the kitchen starts
+// (kitchen.enter) once it ends or every chef in the kitchen voted SKIP.
+const intro = createIntro({ camera, kitchen, playerGroup, getAvatar: () => avatar, sfx })
+function playIntro(team) {
+  player.stunned = true
+  if (tag) tag.visible = false
+  intro.play({
+    name: bloxity.displayName?.() || 'You',
+    team,
+    onVote() {
+      if (!net.online || net.kind !== 'kitchen') return false
+      net.send('skipIntro')
+      return true
+    },
+    onDone() {
+      if (tag) tag.visible = true
+      playerGroup.visible = !isFirstPerson()
+      player.stunned = false
+      syncYawToPlayer()
+      if (inKitchen) kitchen.enter()
+    },
+  })
+}
+// withIntro: team size for the cutscene's SKIP vote, or 0 to go straight in (dev).
+function enterKitchen(withIntro = 1) {
   if (inKitchen) return
   transition(() => {
     inKitchen = true
@@ -293,11 +332,13 @@ function enterKitchen() {
     lockMode('player') // inside the pizzeria: first person only
     syncYawToPlayer()
     hud.setShop(kitchen.openShop)
-    kitchen.enter()
+    if (withIntro) playIntro(withIntro)
+    else kitchen.enter()
   })
 }
 function exitKitchen() {
   if (!inKitchen) return
+  intro.skip()
   transition(() => {
     inKitchen = false
     kitchen.leave()
@@ -318,6 +359,7 @@ kitchen.ui.onLobby(exitKitchen)
 
 let target = null // what E would act on right now
 function runTarget() {
+  if (classScreen.isOpen) return
   if (inKitchen) {
     if (!hud.isPanelOpen()) kitchen.interact()
     return
@@ -331,7 +373,7 @@ function runTarget() {
       hud.toast(`Lucky Chest: +${r.wins ? `${r.wins.toLocaleString()} Wins` : r.revives ? `${r.revives} revive` : `${Math.round(r.boost / 60)} min of 2x cash`}!`, 3000)
       hud.refresh()
     } else hud.toast('The chest is recharging...')
-  } else if (target.npc.action === 'classes') hud.openClasses()
+  } else if (target.npc.action === 'classes') openClasses()
   else hud.openStats(target.npc)
 }
 hud.onPromptTap(runTarget)
@@ -401,6 +443,7 @@ const net = createNet({
     avatar: bloxity.lookJson(),
     pose: poseNow(),
     hat: progress.P.cosm.hat,
+    outfit: progress.wornOutfit(),
   }),
   onStatus(s) {
     if (s === 'online') {
@@ -428,6 +471,8 @@ async function loadFriends() {
 setTimeout(loadFriends, 4000)
 setInterval(loadFriends, 180_000)
 // The team goal of a shared kitchen was reached (server `teamGoal`): everyone in it is paid.
+// Intro SKIP votes in this kitchen room (every member has to vote).
+net.on('introSkip', (m) => intro.votes(m.votes, m.total))
 net.on('teamGoal', (m) => {
   const wins = progress.addWins(500)
   progress.count('teamGoals')
@@ -436,7 +481,34 @@ net.on('teamGoal', (m) => {
 })
 // Server saves (signed in): the account's save replaces this browser's (progress.js).
 progress.attachNet(net)
+// The Classes screen (Classes post / HUD button): a studio with your character, the class list and
+// the Wins spin (rolled by the lobby server). While it is open it is drawn instead of the game.
+const classScreen = createClassScreen({
+  renderer,
+  net,
+  toast: (m) => hud.toast(m),
+  openTitles: () => hud.openTitles(),
+  onChanged() {
+    applyProfile()
+    hud.refresh()
+  },
+  // your look, like loadAvatar() builds it
+  async makeAvatar() {
+    const group = await loadBaseCharacter()
+    const equipped = bloxity.authState.user ? bloxity.getEquippedAvatar() : null
+    await attachEquippedAccessories(group, equipped, { skinTextureUrl: bloxity.getSkinTextureUrl() })
+    applyProportions(group, bloxity.authState.user ? bloxity.getProportions() : null)
+    return group
+  },
+})
+function openClasses() {
+  if (inKitchen) return
+  hud.closePanel()
+  if (isLocked()) document.exitPointerLock?.()
+  classScreen.open()
+}
 progress.onChange(() => {
+  classScreen.refresh()
   applyProfile()
   hud.refresh()
 })
@@ -509,14 +581,23 @@ const pads = createPads(net, {
     if (!ok || m.failed) hud.toast("Couldn't open your team's kitchen, cooking solo")
     else hud.toast(n > 1 ? `Team of ${n}, let's cook!` : "Let's cook!")
     soloPending = false
-    enterKitchen()
+    enterKitchen(ok && !m.failed ? n : 1) // the intro's SKIP needs every member's vote
   },
   onRefused(m) {
     hud.toast(REFUSED[m.reason] || "Can't join that team")
     stepOffPad(m.pad)
   },
 })
-// The solo PLAY pad / PLAY button: online, the lobby makes a 1-seat kitchen room (answers `start`);
+// PLAY button: put the player in front of the slots (beside the solo PLAY pad, not on it).
+function goToSlots() {
+  if (inKitchen) return
+  if (pads.current >= 0) return hud.toast('You are already on a slot!')
+  const z = LOBBY.pads.z[LOBBY.pads.z.length - 1]
+  resetPlayer({ x: LOBBY.pads.x - LOBBY.pads.size / 2 - NET.padExitOffset, y: 0.05, z }, -Math.PI / 2)
+  syncYawToPlayer()
+  hud.toast('Step on a slot to play: PLAY for solo, or a team slot!')
+}
+// The solo PLAY pad: online, the lobby makes a 1-seat kitchen room (answers `start`);
 // offline, straight in.
 let soloPending = false
 function playSolo() {
@@ -660,6 +741,7 @@ function frame() {
     if (car) hitfx.trigger(car)
   }
 
+  player.frozen = classScreen.isOpen // the Classes screen is up: stand still
   stepPhysics(dt) // runs the player controller + world at the fixed rate, interpolates bodies
   interpolatePlayer()
 
@@ -677,10 +759,13 @@ function frame() {
   if (inKitchen && (kitchen.holding || kitchen.carrying) && avatar?.nodes) for (const k of ['ArmL1', 'ArmR1']) if (avatar.nodes[k]) avatar.nodes[k].rotation.x = kitchen.carrying ? -2.6 : -1.2
   updateHighFive(realDt)
 
-  if (!inKitchen || !kitchen.prepActive) updateCamera(camera, dt)
-  hitfx.applyCamera(camera)
+  const cutscene = intro.update(realDt, elapsed) // owns the camera while it plays
+  if (!cutscene && (!inKitchen || !kitchen.prepActive)) updateCamera(camera, dt)
+  if (!cutscene) hitfx.applyCamera(camera)
   let kitchenTarget = null
-  if (inKitchen) {
+  if (cutscene) {
+    // the kitchen waits until the intro ends (kitchen.enter)
+  } else if (inKitchen) {
     kitchen.afterCamera(dt)
     kitchenTarget = kitchen.update(dt, elapsed, renderer)
   } else lobby.update(dt, elapsed, { x: p.x, y: p.y, z: p.z }, camera, renderer, padEvents)
@@ -689,7 +774,8 @@ function frame() {
   progress.tick(realDt)
   updateNet(realDt)
   updatePrompt(kitchenTarget)
-  postfx.render()
+  if (classScreen.isOpen) classScreen.render(realDt)
+  else postfx.render()
 
   // Loading ends once the scene has drawn and the avatar has had its chance (max ~5 s).
   if (shownLoading) {
@@ -713,7 +799,7 @@ if (import.meta.env.DEV) {
     resetPlayer({ x, y, z }, facing)
     syncYawToPlayer()
   }
-  window.__game = { player, scene, renderer, camera, postfx, bodies: bodyCount, toggleMode, teleport, lobby, hitfx, hud, kitchen, enterKitchen, exitKitchen, isFirstPerson, net, remotes, pads,
+  window.__game = { player, scene, renderer, camera, postfx, bodies: bodyCount, toggleMode, teleport, lobby, hitfx, hud, kitchen, intro, enterKitchen, exitKitchen, isFirstPerson, net, remotes, pads,
     // Steps the game loop n times by dt (testing with a hidden tab, where rAF is paused).
     tick(dt = 1 / 60, n = 1) {
       forcedDt = dt

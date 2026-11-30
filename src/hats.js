@@ -68,6 +68,7 @@ export function dressHat(avatar, id) {
     hat.scale.setScalar(0.28)
     hat.position.set(0, 1.95, 0)
   }
+  hat.visible = !avatar.userData.outfitCoversHead // a class outfit with a head piece wins (outfits.js)
   parent.add(hat)
   avatar.userData.cosmeticHat = hat
 }

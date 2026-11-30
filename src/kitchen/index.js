@@ -4,7 +4,7 @@ import { RAPIER, addDynamic, removeBody, unbindMesh } from '../physics.js'
 import { pillSign, SCHEMES } from '../lobby/kit.js'
 import { createFx } from '../lobby/fx.js'
 import { sfx } from '../audio.js'
-import { materials, PIZZA_R } from './models.js'
+import { doughGeometry, materials, PIZZA_R } from './models.js'
 import { buildRoom } from './room.js'
 import { buildPile } from './pile.js'
 import { buildConveyor } from './conveyor.js'
@@ -13,10 +13,12 @@ import { createGuide, roomOf } from './guide.js'
 import { createPrep } from './prep.js'
 import { createStreet } from './street.js'
 import { DOUGH_R, PizzaItem } from './pizza.js'
-import { createKitchenHud } from '../ui/kitchenHud.js'
+import { createKitchenHud, ICON } from '../ui/kitchenHud.js'
+import { SVG } from '../ui/hud.js'
 import { createGun } from './anomaly.js'
 import { createShooting } from './shooting.js'
 import { createNight } from './night.js'
+import { createRescue } from './rescue.js'
 import * as progress from '../progress.js'
 import { settings as bloxitySettings } from '../bloxity.js'
 
@@ -49,7 +51,8 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
   const O = K.origin
   const P = progress.P
   const S = progress.S // the kitchen run (progress.js saves it with the profile)
-  const owns = (id) => S.owned.includes(id)
+  // A tool bought with Wins lives in the profile (`tool-<id>`), so a rebirth never takes it away.
+  const owns = (id) => S.owned.includes(id) || P.owned.includes(`tool-${id}`)
   const perks = () => progress.perks()
   const goldenChance = () => K.goldenChance * perks().golden
   // Recipes: the chain in KITCHEN.recipes + this season's limited one. The HUD picker (S.recipeSel)
@@ -83,8 +86,8 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
   const guide = createGuide(root)
   const street = createStreet(root)
   const ui = createKitchenHud(hud)
-  // The conveyor line: the belt (free), then each machine in order; one green pad at a time.
-  const BUILDS = [{ id: 'conveyor', name: 'Conveyor', price: 0, desc: K.conveyor.desc }, ...K.machines]
+  // The conveyor line: the belt, then each machine in order (all $); one green pad at a time.
+  const BUILDS = [{ id: 'conveyor', name: 'Conveyor', price: K.conveyor.price, desc: K.conveyor.desc }, ...K.machines]
   const isBuilt = (b) => (b.id === 'conveyor' ? conveyor.built : conveyor.has(b.id))
   const nextBuild = () => BUILDS.findIndex((b) => !isBuilt(b))
   if (S.conveyor) {
@@ -458,7 +461,8 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
   const boostMult = () => (progress.boostLeft() > 0 ? PROGRESS.boostMult : 1)
   // everything that multiplies kitchen cash on top of the play-time multiplier
   const friendMult = () => (friendHere() ? 1 + PROGRESS.friendBonus : 1)
-  const bonusMult = () => perks().cash * progress.rebirthMult() * teamMult() * boostMult() * friendMult()
+  const bossMult = () => (S.bossFreed ? 1 + K.boss.raise : 1) // The Boss's raise (rescue.js)
+  const bonusMult = () => perks().cash * progress.rebirthMult() * teamMult() * boostMult() * friendMult() * bossMult()
   // --- Quality: 1..3 stars from prep speed + oven timing ------------------------------------------
   function qualityOf(item) {
     const Q = K.quality
@@ -766,7 +770,7 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     save()
     sfx.cash()
     ui.setCash(S.cash, true)
-    ui.banner(`${up.name}!`, up.desc)
+    ui.banner(`${up.name}!`, up.flame ? 'Now go melt the dough on the cold room door (behind the kitchen)!' : up.desc)
     refreshBoard()
     if (S.tut === 'buy') finishTutorial()
     return true
@@ -775,6 +779,98 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     for (const b of boardItems) b.lbl.set(owns(b.id) ? `${b.up.name}  OWNED` : `${b.up.name}  $${b.up.price.toLocaleString()}`, owns(b.id) ? SCHEMES.green : SCHEMES.cyan)
   }
   refreshBoard()
+
+  // --- Tools (Dough Scoop / Magnet / Vacuum) -----------------------------------------------------------------------
+  // The best tool you own sets how many dough balls one grab takes; the spares go in your dough bag
+  // (S.bag, S.bagGold of them golden) and come to your hands one by one.
+  const TOOLS = K.upgrades.filter((u) => u.tool)
+  const toolDough = () => TOOLS.reduce((n, u) => (owns(u.id) ? Math.max(n, u.dough) : n), 1)
+  const toolReach = () => (owns('vacuum') ? K.vacuumReach : owns('magnet') ? K.magnetReach : K.reach + 0.6)
+  function buyWithWins(id) {
+    const up = K.upgrades.find((u) => u.id === id && (u.tool || u.flame))
+    if (!up?.wins || owns(id)) return false
+    if (!progress.spendWins(up.wins)) {
+      sfx.error()
+      hud.toast(`Need ${(up.wins - P.wins).toLocaleString()} more Wins`)
+      return false
+    }
+    P.owned.push(`tool-${id}`)
+    progress.save()
+    sfx.cash()
+    ui.banner(`${up.name}!`, up.flame ? 'Now go melt the dough on the cold room door (behind the kitchen)!' : up.desc)
+    refreshBoard()
+    if (S.tut === 'buy') finishTutorial()
+    return true
+  }
+  const bagGeo = doughGeometry(2, 11)
+  const sucks = [] // spare balls flying from the pile into your bag
+  const suckTo = new Vector3()
+  function gatherExtras(from, n) {
+    if (n <= 0) return 0
+    const b0 = pile.balls[from]
+    const pick = []
+    pile.balls.forEach((b, i) => {
+      if (i !== from && b.state === 'on') pick.push([i, Math.hypot(b.x - b0.x, b.y - b0.y, b.z - b0.z) - (b.top ? 5 : 0)])
+    })
+    pick.sort((a, b) => a[1] - b[1])
+    let got = 0
+    for (const [i] of pick.slice(0, n)) {
+      const b = pile.balls[i]
+      const golden = pile.take(i)
+      S.bag++
+      if (golden) S.bagGold++
+      S.dough = Math.max(0, S.dough - 1)
+      const mesh = new Mesh(bagGeo, golden ? m.golden : m.dough)
+      mesh.scale.setScalar(b.r)
+      mesh.position.set(b.x + O.x, b.y, b.z + O.z)
+      scene.add(mesh)
+      sucks.push({ mesh, from: mesh.position.clone(), r: b.r, t: -got * 0.05, dur: 0.38 + Math.random() * 0.12, golden })
+      got++
+    }
+    dirty = true
+    return got
+  }
+  function updateSucks(dt) {
+    if (!sucks.length) return
+    handAnchor().getWorldPosition(suckTo)
+    for (let i = sucks.length - 1; i >= 0; i--) {
+      const s = sucks[i]
+      s.t += dt
+      if (s.t < 0) continue
+      const k = Math.min(1, s.t / s.dur)
+      const e = k * k * (3 - 2 * k)
+      s.mesh.position.lerpVectors(s.from, suckTo, e)
+      s.mesh.position.y += Math.sin(Math.PI * k) * 0.7
+      s.mesh.scale.setScalar(s.r * (1 - 0.65 * k))
+      s.mesh.rotation.x += dt * 9
+      if (owns('vacuum') && Math.random() < dt * 30) fx.soft.emit({ pos: [s.mesh.position.x, s.mesh.position.y, s.mesh.position.z], vel: [0, 0.2, 0], life: 0.35, size: 0.08, grow: 0.5, color: '#f6efe0', alpha: 0.45, gravity: 0 })
+      if (k >= 1) {
+        scene.remove(s.mesh)
+        sucks.splice(i, 1)
+        if (s.golden) fx.burst(suckTo.x, suckTo.y, suckTo.z, { n: 8, speed: [0.3, 1], up: 0.5, colors: ['#ffe066', '#ffffff'], size: [0.04, 0.08], life: [0.3, 0.5], gravity: -2, shape: fx.SPARK, layer: 'glow' })
+        if (i === 0) sfx.squish(1.4)
+      }
+    }
+  }
+  // Next dough from the bag into empty hands (E with nothing to use, the bag button, or by itself
+  // right after your hands were freed by the oven / a sale / the conveyor).
+  let popSoon = -1
+  function popBag() {
+    if (!S.bag || held || shooting.carrying || prep.active || gunOut || night.busy) return false
+    const golden = S.bagGold > 0
+    if (golden) S.bagGold--
+    S.bag--
+    dirty = true
+    const item = new PizzaItem(golden, recipe())
+    handAnchor().getWorldPosition(suckTo)
+    item.obj.position.set(suckTo.x, suckTo.y - 0.5, suckTo.z)
+    scene.add(item.obj)
+    sfx.grab(golden)
+    if (golden) ui.banner('Golden dough!', `${K.goldenMult}x cash for this pizza`)
+    toHand(item, { dur: 0.25, arc: 0.2 })
+    return true
+  }
+  ui.onBag(popBag)
   // A signed-in player's server save replaced S (progress.js): build what it owns, re-read the rest.
   progress.onChange(() => {
     if (S.conveyor && !conveyor.built) conveyor.build(false)
@@ -858,12 +954,45 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
   // The Manager's pay for the time you were away (shown when you next walk in).
   let managerNote = progress.managerPay()
 
+  // --- The Boss (rescue.js): trapped in the cold room until you melt the dough with the Flamethrower ---
+  if (S.bossFreed) room.coldRoom.setFreed()
+  const rescue = createRescue({
+    cold: room.coldRoom,
+    fx,
+    camera,
+    player,
+    setStunned,
+    sfx,
+    ui,
+    // He walked out: pay back part of the Flamethrower now, and the raise (bossMult) from here on.
+    onFreed() {
+      const R = K.boss.reward
+      S.bossFreed = true
+      S.cash += R.cash
+      const wins = progress.addWins(R.wins)
+      dirty = true
+      save()
+      progress.flush?.()
+      ui.setCash(S.cash, true)
+      setTimeout(() => ui.banner('THE BOSS IS FREE!', `+$${R.cash.toLocaleString()}  ·  +${(wins || R.wins).toLocaleString()} Wins  ·  +${Math.round(K.boss.raise * 100)}% on every pizza, forever`, 'green'), 900)
+    },
+    // what he says when you talk to him: your next goal first, then tips
+    tips() {
+      const nx = nextUnlock()
+      const goal = nx ? (S.cash >= nx.price ? `Go buy the ${nx.name}!` : `Next: ${nx.name}, $${(nx.price - S.cash).toLocaleString()} to go!`) : 'Time for a rebirth, chef!'
+      return [goal, 'Pull it the moment it dings!', 'Golden dough sells for 3x!', 'Never serve anyone who looks... wrong.', `Your raise: +${Math.round(K.boss.raise * 100)}% per pizza!`]
+    },
+  })
+
   // The cheapest thing you can buy next (the HUD's NEXT bar).
   function nextUnlock() {
+    // freeing The Boss is the first big goal once you own something
+    const flame = K.upgrades.find((u) => u.flame)
+    if (!S.bossFreed && !owns(flame.id) && S.tut === 'done') return flame
     const c = []
     const ni = nextBuild()
     if (ni >= 0 && BUILDS[ni].price) c.push(BUILDS[ni])
-    for (const u of K.upgrades) if (!owns(u.id)) c.push(u)
+    for (const u of K.upgrades) if (!owns(u.id) && !(u.flame && S.bossFreed)) c.push(u)
     RECIPES.forEach((r, i) => {
       if (!recipeLock(r, i)) c.push(r)
     })
@@ -919,7 +1048,7 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     const wins = progress.addWins(PROGRESS.rebirth.wins * P.rebirths)
     const keep = new Set(K.machines.map((mc) => mc.id))
     S.owned = S.owned.filter((id) => keep.has(id))
-    S.cash = K.startCash
+    S.cash = K.startCash + perks().start
     S.day = 1
     S.minutes = K.clock.start
     S.today = S.todayEarn = S.todayStreak = S.todayCatch = 0
@@ -972,6 +1101,35 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     const label = done ? 'Built' : !next ? `After ${BUILDS[i - 1].name}` : can ? (b.price ? 'Buy' : 'Build') : 'Need $'
     return `<div class="card"><div class="t" style="font-size:inherit">${b.name}</div><div class="kdesc">${b.desc}</div><span class="kcash">${b.price ? `$${b.price.toLocaleString()}` : 'FREE'}</span><button class="go hit" data-line="${i}" ${can && !done ? '' : 'disabled'}>${label}</button></div>`
   }
+  // Tool art for the TOOLS tab cards.
+  const TOOL_ART = {
+    scoop: `<svg viewBox="0 0 100 100"><g transform="rotate(-28 52 54)"><rect x="10" y="40" width="50" height="30" rx="4" fill="#f4f6f8" stroke="#1b1f33" stroke-width="3.5"/><rect x="12" y="42" width="46" height="7" fill="#d5dbe3"/><rect x="58" y="49" width="9" height="12" fill="#9aa3ad" stroke="#1b1f33" stroke-width="3"/><rect x="65" y="46" width="30" height="18" rx="8" fill="#e0342c" stroke="#1b1f33" stroke-width="3.5"/><path d="M72 49v12M79 49v12M86 49v12" stroke="#a81e18" stroke-width="2.5"/></g></svg>`,
+    magnet: `<svg viewBox="0 0 100 100"><g transform="rotate(-32 50 55)"><path d="M22 30v22a28 28 0 0 0 56 0V30H60v22a10 10 0 0 1-20 0V30z" fill="#e2332b" stroke="#1b1f33" stroke-width="3.5" stroke-linejoin="round"/><path d="M27 54a23 23 0 0 0 9 16" stroke="#ff8f86" stroke-width="4" fill="none" stroke-linecap="round"/><rect x="22" y="16" width="18" height="15" fill="#f4f6f8" stroke="#1b1f33" stroke-width="3.5"/><rect x="60" y="16" width="18" height="15" fill="#f4f6f8" stroke="#1b1f33" stroke-width="3.5"/></g></svg>`,
+    vacuum: `<svg viewBox="0 0 100 100"><ellipse cx="50" cy="81" rx="30" ry="10" fill="#2a2e3a" stroke="#1b1f33" stroke-width="3"/><path d="M26 75C24 53 34 41 50 41s26 12 24 34z" fill="#f4f6f8" stroke="#1b1f33" stroke-width="3.5"/><rect x="24" y="67" width="52" height="9" rx="3" fill="#3a3f4f" stroke="#1b1f33" stroke-width="3"/><rect x="57" y="69" width="10" height="5" rx="2" fill="#3fe0ff"/><path d="M38 43C33 17 66 13 62 41" stroke="#1b1f33" stroke-width="13" fill="none" stroke-linecap="round"/><path d="M38 43C33 17 66 13 62 41" stroke="#ff8a1f" stroke-width="8" fill="none" stroke-linecap="round"/><path d="M33 56c2-6 6-9 12-10" stroke="#fff" stroke-width="4" fill="none" stroke-linecap="round"/></svg>`,
+  }
+  TOOL_ART.flamethrower = `<svg viewBox="0 0 100 100"><g transform="rotate(-18 50 50)"><path d="M70 38c10 4 22 0 26-8-2 10 2 16 0 22-3 9-16 12-26 6z" fill="#ffb21f" stroke="#1b1f33" stroke-width="3"/><path d="M76 42c6 2 12 0 15-4-1 6 0 9-2 12-3 4-9 5-13 2z" fill="#fff2a0"/><rect x="18" y="40" width="54" height="12" rx="5" fill="#2a2e3a" stroke="#1b1f33" stroke-width="3.5"/><rect x="22" y="52" width="10" height="20" rx="3" fill="#2a2e3a" stroke="#1b1f33" stroke-width="3"/><rect x="34" y="55" width="22" height="30" rx="10" fill="#e0342c" stroke="#1b1f33" stroke-width="3.5"/><path d="M40 62v16" stroke="#ff8f86" stroke-width="4" stroke-linecap="round"/><rect x="64" y="38" width="10" height="16" rx="3" fill="#e0342c" stroke="#1b1f33" stroke-width="3"/></g></svg>`
+  // The Flamethrower: the story tool that frees The Boss (KITCHEN.boss), on its own wide card.
+  function flameCard(u) {
+    const have = owns(u.id)
+    const R = K.boss.reward
+    const state = S.bossFreed ? 'BOSS FREED' : have ? 'GO MELT THE DOOR!' : ''
+    const buyBtn = state
+      ? `<button class="kt-buy hit owned" disabled><span class="t">${state}</span></button>`
+      : `<button class="kt-buy hit ${S.cash >= u.price ? '' : 'off'}" data-id="${u.id}"><i>${ICON.dollar}</i><span class="t">${u.price.toLocaleString()}</span></button>`
+    const winsBtn = !state ? `<button class="kt-wins hit ${P.wins >= u.wins ? '' : 'off'}" data-wins="${u.id}"><i>${SVG.coin}</i><span class="t">${u.wins.toLocaleString()}</span></button>` : ''
+    return `<div class="ktool kt-flame${have || S.bossFreed ? ' have' : ''}"><div class="t kt-name">${u.name}</div><div class="kt-art">${TOOL_ART.flamethrower}</div><div class="t kt-desc">${u.desc}<small>The Boss pays you back $${R.cash.toLocaleString()} + ${R.wins} Wins and gives you a +${Math.round(K.boss.raise * 100)}% raise on every pizza, forever.</small></div><div class="kt-dough"><span class="t">FREE THE BOSS</span></div>${buyBtn}${winsBtn}</div>`
+  }
+  let shopTab = 'tools'
+  function toolCard(u) {
+    const have = owns(u.id)
+    const best = have && toolDough() === u.dough
+    const can = S.cash >= u.price
+    const buyBtn = have
+      ? `<button class="kt-buy hit owned" disabled><span class="t">${best ? 'EQUIPPED' : 'OWNED'}</span></button>`
+      : `<button class="kt-buy hit ${can ? '' : 'off'}" data-id="${u.id}"><i>${ICON.dollar}</i><span class="t">${u.price.toLocaleString()}</span></button>`
+    const winsBtn = u.wins && !have ? `<button class="kt-wins hit ${P.wins >= u.wins ? '' : 'off'}" data-wins="${u.id}"><i>${SVG.coin}</i><span class="t">${u.wins.toLocaleString()}</span></button>` : ''
+    return `<div class="ktool kt-${u.id}${have ? ' have' : ''}"><div class="t kt-name">${u.name}</div><div class="kt-art">${TOOL_ART[u.id] ?? ''}</div><div class="t kt-desc">${u.desc}${u.extra ? `<small>${u.extra}</small>` : ''}</div><div class="kt-dough"><i>${ICON.dough}</i><span class="t">x${u.dough} dough</span></div>${buyBtn}${winsBtn}</div>`
+  }
   function shopPanel() {
     const row = (u) => {
       const have = owns(u.id)
@@ -987,9 +1145,32 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     const rbNext = Math.round(PROGRESS.rebirth.cashBonus * 100 * (P.rebirths + 1))
     const rbLabel = !owns('mixer') ? 'Needs Golden Mixer' : S.cash < rbPrice ? 'Need $' : rebirthArmed ? 'Tap again to confirm' : 'Rebirth'
     const rebirthCard = `<div class="card ${rebirthArmed ? 'sel' : ''}"><div class="t" style="font-size:inherit">Rebirth ${P.rebirths + 1}</div><div class="kdesc">+${rbNext}% cash forever and +${(PROGRESS.rebirth.wins * (P.rebirths + 1)).toLocaleString()} Wins. Resets cash, day, upgrades and recipes (the conveyor line, revives and Wins stay)</div><span class="kcash">$${rbPrice.toLocaleString()}</span><button class="go hit" data-rebirth="1" ${rebirthReady() ? '' : 'disabled'}>${rbLabel}</button></div>`
+    const upgradesHtml = `<p class="sub">Your cash: <span class="kcash">$${S.cash.toLocaleString()}</span>  ·  Wins: ${P.wins.toLocaleString()}  ·  Rating ${S.rating.toFixed(1)}★${P.rebirths ? `  ·  Rebirth bonus x${progress.rebirthMult().toFixed(2)}` : ''}</p>${H('UPGRADES')}<div class="grid">${K.upgrades.filter((u) => !u.night && !u.tool && !u.flame).map(row).join('')}</div>${H(`RECIPES${SEASON ? ` · ${SEASON.name}` : ''} <span class="kdesc">(pick what goes on new pizzas with the recipe button or T)</span>`)}<div class="grid">${RECIPES.map(recipeRow).join('')}</div>${H('CONVEYOR LINE')}<div class="grid">${BUILDS.map(lineRow).join('')}</div>${nightRows(row)}${H('REBIRTH')}<div class="grid">${rebirthCard}</div>`
+    const head = `<div class="kshop-top"><div class="t kshop-title">Kitchen Shop</div><button class="kshop-x hit" type="button" aria-label="Close">✕</button></div><div class="kshop-tabs"><button class="kshop-tab hit ${shopTab === 'tools' ? 'on' : ''}" data-tab="tools"><i>${TOOL_ART.scoop}</i><span class="t">Tools</span></button><button class="kshop-tab hit ${shopTab === 'upgrades' ? 'on' : ''}" data-tab="upgrades"><i class="kshop-up">⬆</i><span class="t">Upgrades</span></button><div class="kshop-cash"><i>${ICON.dollar}</i><span class="t">${S.cash.toLocaleString()}</span></div></div>`
+    const body = shopTab === 'tools' ? `<div class="ktools">${K.upgrades.filter((u) => u.flame).map(flameCard).join('')}${TOOLS.map(toolCard).join('')}</div><p class="kshop-note">Your dough bag holds the extra dough: it comes to your hands one at a time (E or tap the bag). Wins: ${P.wins.toLocaleString()}</p>` : upgradesHtml
     hud.showPanel(
-      `<h2 class="t">KITCHEN SHOP</h2><p class="sub">Your cash: <span class="kcash">$${S.cash.toLocaleString()}</span>  ·  Wins: ${P.wins.toLocaleString()}  ·  Rating ${S.rating.toFixed(1)}★${P.rebirths ? `  ·  Rebirth bonus x${progress.rebirthMult().toFixed(2)}` : ''}</p>${H('UPGRADES')}<div class="grid">${K.upgrades.filter((u) => !u.night).map(row).join('')}</div>${H(`RECIPES${SEASON ? ` · ${SEASON.name}` : ''} <span class="kdesc">(pick what goes on new pizzas with the recipe button or T)</span>`)}<div class="grid">${RECIPES.map(recipeRow).join('')}</div>${H('CONVEYOR LINE')}<div class="grid">${BUILDS.map(lineRow).join('')}</div>${nightRows(row)}${H('REBIRTH')}<div class="grid">${rebirthCard}</div>`,
+      head + body,
       (panel) => {
+        panel.classList.add('kshop')
+        panel.querySelector('.kshop-x').addEventListener('click', () => hud.closePanel())
+        panel.querySelectorAll('.kshop-tab').forEach((b) =>
+          b.addEventListener('click', () => {
+            if (shopTab === b.dataset.tab) return
+            shopTab = b.dataset.tab
+            sfx.click()
+            shopPanel()
+          }),
+        )
+        panel.querySelectorAll('.kt-buy[data-id]').forEach((b) =>
+          b.addEventListener('click', () => {
+            if (buy(b.dataset.id)) shopPanel()
+          }),
+        )
+        panel.querySelectorAll('.kt-wins[data-wins]').forEach((b) =>
+          b.addEventListener('click', () => {
+            if (buyWithWins(b.dataset.wins)) shopPanel()
+          }),
+        )
         panel.querySelectorAll('.go[data-recipe]').forEach((b) =>
           b.addEventListener('click', () => {
             if (buyRecipe(+b.dataset.recipe)) shopPanel()
@@ -1245,7 +1426,7 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     const empty = !held && !shooting.carrying
     // dough pile
     if (empty && here === 'dough') {
-      const reach = owns('magnet') ? K.magnetReach : K.reach + 0.6
+      const reach = toolReach()
       const i = pile.pick(eye, dir, reach, feetL)
       if (i >= 0) {
         const b = pile.balls[i]
@@ -1296,6 +1477,18 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     // VIP bell
     const bl = room.bell.group.position
     cand({ kind: 'bell', name: 'VIP Bell', action: vipCooldown > 0 ? `Ready in ${Math.ceil(vipCooldown)}s` : `Ring $${K.bell.price}`, at: [bl.x, bl.y + 0.3, bl.z], reach: 2.8 })
+    // the cold room door (dough) / The Boss once he is free (rescue.js)
+    if (!rescue.busy && empty) {
+      const cd = room.coldRoom.door
+      const flame = K.upgrades.find((u) => u.flame)
+      if (!room.coldRoom.freed) {
+        if (owns(flame.id)) cand({ kind: 'melt', name: 'Dough Wall', action: 'Melt it! (Flamethrower)', at: [cd.x, 1.4, cd.z + 0.6], reach: K.boss.reach, green: true })
+        else cand({ kind: 'flameshop', name: 'The Boss is trapped!', action: `Flamethrower $${flame.price.toLocaleString()}`, at: [cd.x, 1.4, cd.z + 0.6], reach: K.boss.reach })
+      } else {
+        const bd = K.boss.doorway
+        cand({ kind: 'boss', name: 'The Boss', action: 'Talk', at: [bd.x, 1.8, bd.z], reach: K.boss.reach })
+      }
+    }
     // lockers (night): hide
     night.candidates(cand)
     // knocked-out customers / the Golden Mixer (shooting.js)
@@ -1308,12 +1501,13 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     if (night.interact()) return
     if (target?.kind === 'hide') return night.hide(target.i)
     if (gunOut) return fire()
-    if (prep.active || !target) return
+    if (prep.active) return
+    if (!target) return void popBag()
     if (shooting.interact(target)) return
     const tg = target
     if (tg.kind === 'pile') {
       if (digT >= 0) return
-      if (owns('scoop')) grabPile(tg.i)
+      if (toolDough() > 1) grabPile(tg.i)
       else {
         digT = 0
         digBall = tg.i
@@ -1333,6 +1527,7 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       conveyor.reserveLoad()
       sfx.grab(false)
       fly(item, conveyor.loadAnchor, { dur: 0.35, arc: 0.4, onDone: () => conveyor.place(item) })
+      popSoon = 0.45
     } else if (tg.kind === 'prep') {
       if (tableItem) return startPrep()
       const item = held
@@ -1340,17 +1535,29 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       tableItem = item
       fly(item, prep.anchor, { dur: 0.3, arc: 0.25, onDone: startPrep })
       setStunned(true)
-    } else if (tg.kind === 'bake') startBake()
+    } else if (tg.kind === 'bake') {
+      startBake()
+      popSoon = 0.7
+    }
     else if (tg.kind === 'pull') pullOven()
     else if (tg.kind === 'takeout') {
       const item = oven.item
       oven.item = null
       oven.state = 'idle'
       toHand(item, { dur: 0.4, arc: 0.4 })
-    } else if (tg.kind === 'sell') sell(tg.c)
+    } else if (tg.kind === 'sell') {
+      sell(tg.c)
+      popSoon = 0.9
+    }
     else if (tg.kind === 'pickup') pickUp(tg.d)
     else if (tg.kind === 'buy') buy(tg.b.id)
     else if (tg.kind === 'bell') ringBell()
+    else if (tg.kind === 'melt') rescue.start()
+    else if (tg.kind === 'boss') rescue.talk()
+    else if (tg.kind === 'flameshop') {
+      shopTab = 'tools'
+      shopPanel()
+    }
     else if (tg.kind === 'none') sfx.error()
   }
 
@@ -1365,7 +1572,8 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     sfx.grab(golden)
     fx.burst(b.x + O.x, b.y, b.z + O.z, { n: golden ? 26 : 10, speed: [0.6, 1.8], up: 1, colors: golden ? ['#ffe066', '#ffffff'] : ['#f3e6c8', '#ffffff'], size: [0.05, 0.12], life: [0.4, 0.8], gravity: -4, shape: golden ? fx.SPARK : fx.DOT, layer: golden ? 'glow' : 'soft' })
     if (golden) ui.banner('Golden dough!', `${K.goldenMult}x cash for this pizza`)
-    toHand(item, { dur: owns('magnet') ? 0.5 : 0.32 })
+    toHand(item, { dur: owns('magnet') || owns('vacuum') ? 0.5 : 0.32 })
+    gatherExtras(i, Math.max(0, toolDough() - 1 - S.bag))
   }
 
   // --- Objective + guide --------------------------------------------------------------------------------------------------
@@ -1420,6 +1628,11 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       const c = conveyor.crateLocal
       return { i: Math.max(0, STAGES.indexOf(st)), text: st === 'baked' ? 'Grab your pizza from the crate!' : 'Grab it from the conveyor crate!', icon: st === 'baked' ? 'pizza' : 'dough', target: { at: [c[0], c[1] + 0.3, c[2]], floor: [c[0], c[2] + 1.3] } }
     }
+    if (!hand && !tableItem && !room.coldRoom.freed && owns('flamethrower')) {
+      const cd = room.coldRoom.door
+      return { i: 0, text: 'Free The Boss: melt the dough on the cold room door!', icon: 'oven', target: { at: [cd.x, 1.6, cd.z + 0.3], floor: [cd.x, cd.z + 1.6] } }
+    }
+    if (!hand && S.bag > 0 && !tableItem) return { i: 0, text: COARSE_POINTER ? 'Tap your dough bag for the next dough!' : 'Press E for dough from your bag!', icon: 'dough', target: tableT }
     return { i: 0, text: oven.state !== 'idle' ? 'Baking! Grab more dough!' : 'Grab dough from the pile!', icon: 'dough', target: { at: [pile.frontCentre.x, 1.0, pile.frontCentre.z], floor: pileFloor } }
   }
 
@@ -1428,6 +1641,8 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
   let lastDayMinute = -1
   const kitchen = {
     root,
+    coldRoom: room.coldRoom, // the trapped Boss + plugged door (intro cutscene)
+    street, // the cutscene drives the traffic while the kitchen itself waits
     fx,
     ui,
     get prepActive() {
@@ -1477,6 +1692,11 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       setStunned(false)
       night.onEnter(S.minutes, S.day)
       applyCosmetics()
+      // the first big goal: free The Boss (until you have)
+      if (!S.bossFreed) {
+        const f = K.upgrades.find((u) => u.flame)
+        setTimeout(() => ui.banner('SAVE THE BOSS!', owns(f.id) ? 'Melt the dough on the cold room door with your Flamethrower!' : `He is trapped in the cold room. Earn $${f.price.toLocaleString()} for the Flamethrower (shop, TOOLS)`), 1200)
+      }
       if (managerNote) {
         const m = managerNote
         managerNote = null
@@ -1484,6 +1704,7 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       }
     },
     leave() {
+      rescue.abort()
       night.onLeave()
       shooting.onLeave()
       setGunOut(false)
@@ -1527,9 +1748,15 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
         S.today = S.todayEarn = S.todayStreak = S.todayCatch = 0
         S.goalClaimed = false
         const g = goalOf(S.day)
+        // class perk "Start: $X": paid every morning
+        const startCash = perks().start
+        if (startCash > 0) {
+          S.cash += startCash
+          ui.setCash(S.cash, true)
+        }
         if (!night.dawn()) {
           sfx.fanfare()
-          ui.banner(`Day ${S.day}!`, `Today: ${g.text} (+$${g.reward.toLocaleString()})`)
+          ui.banner(`Day ${S.day}!`, `Today: ${g.text} (+$${g.reward.toLocaleString()})${startCash > 0 ? `  ·  ${P.role}: +$${startCash}` : ''}`)
         }
         dirty = true
       }
@@ -1545,6 +1772,9 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       // VIP Sign: rings the bell by itself when it is ready and you can spare the cash
       if (owns('autobell') && vipCooldown <= 0 && !customers.blocked && S.cash >= K.bell.price * K.bell.autoReserve) ringBell(true)
       ui.setDough(S.dough)
+      ui.setBag(S.bag ?? 0, S.bagGold ?? 0)
+      updateSucks(dt)
+      if (popSoon >= 0 && (popSoon -= dt) < 0) popBag()
       ui.setCash(S.cash)
       const cm = K.cashMult
       const mNow = mult()
@@ -1610,11 +1840,13 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
         }
       }
 
+      if (S.bossFreed && !room.coldRoom.freed && !rescue.busy) room.coldRoom.setFreed() // a server save freed him
+      rescue.update(dt, t)
       // objective, guide, prompt
       const ob = objective()
       ui.setTask(ob.i, ob.text, ob.icon, prep.active ? prep.progress() : null)
       guide.update(dt, t, feetL, prep.active ? null : ob.target)
-      target = prep.active || gunOut || night.busy ? null : findTarget()
+      target = prep.active || gunOut || night.busy || rescue.busy ? null : findTarget()
       pile.highlight(target?.kind === 'pile' ? target.i : -1)
       // oven progress ring
       // (after the ding it counts down to burnt: green while perfect, red after)

@@ -13,6 +13,29 @@
         "development"
       ],
       "port": 5173
+    },
+    {
+      "name": "dev-classes",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "vite",
+        "--port",
+        "5196",
+        "--strictPort",
+        "--mode",
+        "development"
+      ],
+      "port": 5196
+    },
+    {
+      "name": "backend",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "../Cook-Pizzas-backend",
+        "start"
+      ],
+      "port": 2567
     }
   ]
 }

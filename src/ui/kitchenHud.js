@@ -6,7 +6,7 @@ const KITCHEN_FRIEND = PROGRESS.friendBonus
 // 1u scaling. body.in-kitchen hides the lobby-only widgets; body.prep-mode switches to the prep
 // layout (task bar top-right, hint bar + Exit at the bottom). Setters only touch the DOM on change.
 
-const ICON = {
+export const ICON = {
   dough: `<svg viewBox="0 0 100 100"><defs><radialGradient id="kd" cx=".38" cy=".32" r=".7"><stop offset="0" stop-color="#fffaf0"/><stop offset=".6" stop-color="#f1dfb8"/><stop offset="1" stop-color="#cfb27c"/></radialGradient></defs><ellipse cx="50" cy="54" rx="42" ry="38" fill="url(#kd)" stroke="#7a5a2a" stroke-width="4"/><path d="M28 40c6-8 16-12 26-12" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none" opacity=".8"/></svg>`,
   golden: `<svg viewBox="0 0 100 100"><defs><radialGradient id="kg" cx=".38" cy=".32" r=".7"><stop offset="0" stop-color="#fff6b0"/><stop offset=".6" stop-color="#ffc21a"/><stop offset="1" stop-color="#c98a00"/></radialGradient></defs><ellipse cx="50" cy="54" rx="42" ry="38" fill="url(#kg)" stroke="#7a4a00" stroke-width="4"/><path d="M76 16l3 8 8 3-8 3-3 8-3-8-8-3 8-3z" fill="#fff"/></svg>`,
   pin: `<svg viewBox="0 0 100 100"><g transform="rotate(-40 50 50)"><rect x="6" y="44" width="16" height="12" rx="5" fill="#8a4a22" stroke="#4a2208" stroke-width="3"/><rect x="78" y="44" width="16" height="12" rx="5" fill="#8a4a22" stroke="#4a2208" stroke-width="3"/><rect x="20" y="36" width="60" height="28" rx="12" fill="#f0b36a" stroke="#6a3a10" stroke-width="4"/><rect x="26" y="40" width="48" height="7" rx="3" fill="#ffe0b0"/></g></svg>`,
@@ -44,6 +44,7 @@ export function createKitchenHud(hud) {
     <button class="k-recipe hit" type="button"><span class="t"></span><span class="k-key">T</span></button>
     <div class="k-task"><div class="k-taskicon"></div><div class="k-taskbox"><span class="t k-tasktext"></span><div class="k-steps">${STEPS.map((s) => `<i class="k-step">${ICON[s]}</i>`).join('')}<div class="k-stepline"><div class="k-stepfill"></div></div><span class="t k-stepn">1/6</span></div></div></div>
     <div class="k-dough"><i>${ICON.dough}</i><span class="t k-doughn">1,503 dough left</span></div>
+    <button class="k-bag hit" type="button" title="Dough bag: tap (or E) to take the next dough"><i>${ICON.dough}</i><span class="t k-bagn">x0</span><span class="k-key">E</span></button>
     <div class="k-cash">
       <div class="k-multrow"><span class="t k-mult">CASH x1</span><span class="t k-streak"></span></div>
       <div class="k-multbar"><div class="k-multfill"></div></div><span class="t k-multnext">x1.25 in 2:30</span>
@@ -82,6 +83,8 @@ export function createKitchenHud(hud) {
     stepFill: $('.k-stepfill'),
     stepN: $('.k-stepn'),
     dough: $('.k-doughn'),
+    bag: $('.k-bag'),
+    bagN: $('.k-bagn'),
     mult: $('.k-mult'),
     streak: $('.k-streak'),
     multFill: $('.k-multfill'),
@@ -185,6 +188,17 @@ export function createKitchenHud(hud) {
     },
     setDough(n) {
       set('dough', n, (v) => (el.dough.textContent = `${v.toLocaleString()} dough left`))
+    },
+    // Spare dough from the Scoop / Magnet / Vacuum (gold = how many of them are golden).
+    setBag(n, gold) {
+      set('bag', `${n}|${gold}`, () => {
+        el.bagN.textContent = `x${n} dough`
+        el.bag.classList.toggle('on', n > 0)
+        el.bag.classList.toggle('gold', gold > 0)
+      })
+    },
+    onBag(fn) {
+      el.bag.addEventListener('click', fn)
     },
     setCash(n, bump) {
       set('cash', n, (v) => (el.money.textContent = v.toLocaleString()))

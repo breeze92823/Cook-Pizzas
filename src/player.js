@@ -108,7 +108,7 @@ function step(dt) {
   const fwdZ = -Math.cos(yaw)
   const rightX = Math.cos(yaw)
   const rightZ = -Math.sin(yaw)
-  const mv = player.stunned ? { x: 0, z: 0 } : inputState.move
+  const mv = player.stunned || player.frozen ? { x: 0, z: 0 } : inputState.move
   const len = Math.hypot(mv.x, mv.z)
   const scale = len > 1 ? 1 / len : 1
   const wishX = (fwdX * mv.z + rightX * mv.x) * scale
@@ -120,7 +120,7 @@ function step(dt) {
 
   // Jump: buffered a little before landing, and allowed a little after leaving a ledge.
   if (inputState.jump) {
-    if (!player.stunned) jumpQueued = PHYSICS.jumpBuffer
+    if (!player.stunned && !player.frozen) jumpQueued = PHYSICS.jumpBuffer
     inputState.jump = false
   }
   sinceGrounded = player.grounded ? 0 : sinceGrounded + dt
