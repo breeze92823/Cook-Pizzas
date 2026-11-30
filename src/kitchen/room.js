@@ -400,6 +400,13 @@ export function buildRoom(scene, { shadows = true } = {}) {
   const bulbLight = new PointLight('#ffd9a0', 22, 12, 2)
   bulbLight.position.set(-11, 3.4, -5)
   root.add(bulbLight)
+  // Warm room lights that switch on at night (night.js drives them; off by day, dim during monster events).
+  const nightLights = [[-6, 3.6, 10], [6, 3.6, 10], [-3, 3.6, -1], [9, 3.6, -5]].map(([x, y, z]) => {
+    const l = new PointLight('#ffd6a0', 0, 18, 1.4)
+    l.position.set(x, y, z)
+    root.add(l)
+    return l
+  })
   add(root, new CylinderGeometry(0.01, 0.01, 0.9, 4), m.black, -11, H - 0.45, -5)
   add(root, new CylinderGeometry(0.11, 0.11, 0.18, 12), m.lightPanel, -11, H - 0.95, -5)
 
@@ -692,6 +699,7 @@ export function buildRoom(scene, { shadows = true } = {}) {
     board,
     chute,
     bulbLight,
+    nightLights,
     slice,
     solid,
     mixer,

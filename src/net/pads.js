@@ -30,10 +30,8 @@ export function createPads(net, { onStart, onRefused } = {}) {
 
   net.on('start', (m) => onStart?.(m))
   net.on('padRefused', (m) => onRefused?.(m))
-  // The lobby could not create the kitchen: the team cooks offline.
-  net.on('startFailed', (m) => onStart?.({ pad: m?.pad ?? -1, members: ['me'], failed: true }))
 
-  // Online only counts in a lobby room (a kitchen room has no pads).
+  // Online = in the lobby room (the pads run on the server).
   const live = () => net.online && net.kind === 'lobby'
   const serverPad = (i) => net.state?.pads?.[i] || null
 

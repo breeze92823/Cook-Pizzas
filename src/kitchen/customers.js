@@ -408,7 +408,7 @@ export function createCustomers(root, room, hooks = {}) {
       sfx.chime()
     },
     update(dt, t, player) {
-      const closed = api.blocked
+      const closed = api.blocked || !!hooks.closed?.() // a body lies around / monster hours (no new customers)
       if (!closed) {
         timer -= dt
         if (timer <= 0) {

@@ -30,8 +30,9 @@ import { settings as bloxitySettings } from '../bloxity.js'
 // Interior lighting mood: the sun stands high so its light reads as ceiling light.
 export const KITCHEN_SKY = {
   day: { ...TIME_OF_DAY.day, sunElevation: 64, sunAzimuth: 25, sunIntensity: 2.3, hemiIntensity: 1.0, envIntensity: 0.55, exposure: 1.0 },
-  // Night (night.js): the street outside goes dark, the room light turns cold and dim.
-  night: { ...TIME_OF_DAY.night, sunElevation: 64, sunAzimuth: 25, sunColor: '#8fa4e8', sunIntensity: 0.85, hemiSky: '#5a6490', hemiGround: '#1a1420', hemiIntensity: 0.55, envIntensity: 0.25, exposure: 1.0 },
+  // Night (night.js): the street outside goes dark, but the shop's lights are on (warm ceiling light);
+  // night.js dims them only while a monster is in.
+  night: { ...TIME_OF_DAY.night, sunElevation: 64, sunAzimuth: 25, sunColor: '#ffe0b0', sunIntensity: 1.7, hemiSky: '#c8a888', hemiGround: '#3a2c24', hemiIntensity: 0.85, envIntensity: 0.3, exposure: 1.0 },
 }
 
 const STAGES = ['dough', 'rolled', 'sauced', 'cheesed', 'baked']
@@ -1504,7 +1505,9 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
   // --- Anomalies: shooting, getting got, the tutorial ------------------------------------------------------------------
   const takeOut = COARSE_POINTER ? 'Tap the shotgun to take it out!' : 'Take out your shotgun! (Press 1)'
   let tutCalled = false
-  custHooks.anomalyChance = () => (S.anomalyTut ? K.anomaly.chance : 0)
+  // monster hours (midnight to 2 AM): no customers come in
+  custHooks.closed = () => night.monsterHours
+  custHooks.anomalyChance =() => (S.anomalyTut ? K.anomaly.chance : 0)
   // customer arrival rate: Neon Sign, Billboard Ad, Delivery Scooter
   // (and the pizzeria rating)
   custHooks.rate = () => (1 + K.upgrades.reduce((a, u) => a + (u.rate && owns(u.id) ? u.rate : 0), 0) + perks().rate) * ratingRate()

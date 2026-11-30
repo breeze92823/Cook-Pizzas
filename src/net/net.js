@@ -1,14 +1,10 @@
-// The connection to the game server (../Cook-Pizzas-backend). Two kinds of room:
-// - `lobby` (NET.lobbyRoom, up to NET.lobbyMax players): the shared night street + the team pads.
-// - `kitchen` (NET.kitchenRoom): one private room per team (1..NET.teamMax seats). When a pad
-//   starts, the lobby sends each member `start` { team, ticket, host }. The host's openKitchen()
-//   creates the room (on Bloxity through a freshly resolved endpoint: a room the server made itself
-//   has no matchmaker relay, so nobody could reach it) and tells the lobby where it is
-//   ("<relayRoomId>~<roomId>"); the lobby relays that as `kitchen` { where } and the others'
-//   joinKitchenAt() join it by id through its relay. Then each leaves the lobby.
-//   If that fails, goOffline() leaves the lobby too: a chef cooking offline must not stay in the
-//   lobby room, or everyone else cooking "offline" there would show up in their kitchen.
-//   backToLobby() leaves the kitchen (or the offline run) and matchmakes into a lobby again.
+// The connection to the game server (../Cook-Pizzas-backend): ONE room, the `lobby`
+// (NET.lobbyRoom, up to NET.lobbyMax players) = the night street, the team pads AND every team's
+// kitchen. When a pad starts, the server puts its members on a team (PlayerState.team, shared
+// TeamState in state.teams) and sends `start`; nobody changes room, because Bloxity's matchmaker
+// relays a connection to one room only (any other room answers "room not found"). `team`,
+// `teamState` and `roster(inKitchen)` let the game draw and use only its own team; leaveTeam()
+// (the kitchen's LOBBY button) goes back to the street.
 // Never throws and never blocks the game: with no server (SDK blocked, matchmaker down, plain local
 // dev) the game stays single-player and the lobby pads run locally.
 //
@@ -25,13 +21,14 @@ import * as bloxity from '../bloxity.js'
 export function createNet({ joinOptions, onStatus } = {}) {
   let client = null // the Client the current room came from (its endpoint pins the server)
   let room = null
-  let kind = '' // 'lobby' | 'kitchen' | '' (none)
+  let kind = '' // 'lobby' | '' (none)
   let relayRoomId = ''
   let stopped = false
   let connecting = false
   let version = 0 // bumped on every room change (remote players are rebuilt)
   const leaving = new WeakSet() // rooms we left on purpose: their close is not a disconnect
   const handlers = new Map() // message type -> Set(fn), re-bound to every room we join
+  const me = () => room?.state?.players?.get?.(room.sessionId)
 
   const status = (s, detail) => {
     try {
@@ -66,16 +63,11 @@ export function createNet({ joinOptions, onStatus } = {}) {
       version++
       bloxity.updateRoom('')
       if (stopped) return
-      if (k === 'kitchen') {
-        // The team's kitchen is gone: keep cooking offline; LOBBY reconnects.
-        status('offline', 'kitchen')
-        return
-      }
       status('offline', code)
       setTimeout(() => connect(), 1500) // resolve again: a fresh pod may answer
     })
-    // Friend invites / "Join" land in a lobby; a running kitchen is not joinable.
-    bloxity.updateRoom(k === 'lobby' ? (relayRoomId ? `${relayRoomId}~${r.roomId}` : r.roomId) : '')
+    // Friend invites / "Join" land in this lobby (on the street, never in a team's kitchen).
+    bloxity.updateRoom(relayRoomId ? `${relayRoomId}~${r.roomId}` : r.roomId)
     status('online', k)
   }
 
@@ -106,7 +98,7 @@ export function createNet({ joinOptions, onStatus } = {}) {
     return [await c.joinOrCreate(NET.lobbyRoom, opts), c]
   }
 
-  // Into a lobby (boot, after a kitchen, after a disconnect), retrying with backoff.
+  // Into a lobby (boot, after a disconnect), retrying with backoff.
   async function connect() {
     if (connecting || room || stopped) return
     if (!NET.devServerUrl && !bloxity.canResolveServer()) {
@@ -142,84 +134,46 @@ export function createNet({ joinOptions, onStatus } = {}) {
 
   return {
     connect,
-    // Team host (the lobby's `start` with host: true): create the team's kitchen with every
-    // member's ticket and tell the lobby where it is. True once in it; false = cook offline
-    // (call goOffline()).
-    async openKitchen({ team, size, tickets, ticket }) {
-      if (!room || kind !== 'lobby') return false
-      try {
-        let c = client
-        let relay = ''
-        if (!NET.devServerUrl) {
-          // No userId: the matchmaker would hand back this player's lobby seat instead of a fresh one.
-          const r = await bloxity.resolveServerEndpoint()
-          c = new Client(r.endpoint)
-          relay = r.relayRoomId || ''
-        }
-        const r = await c.create(NET.kitchenRoom, { ...joinOptions(), size, tickets, ticket, private: true })
-        if (!room || kind !== 'lobby') {
-          leaveRoom(r)
-          return false
-        }
-        room.send('kitchenOpen', { team, where: relay ? `${relay}~${r.roomId}` : r.roomId })
-        const lobby = room
-        adopt(r, c, 'kitchen')
-        leaveRoom(lobby)
-        return true
-      } catch (err) {
-        console.warn('[net] could not open the team kitchen', err?.message || err)
-        try {
-          room?.send('kitchenFailed', { team })
-        } catch {
-          // Gone meanwhile.
-        }
-        return false
+    // Back to the street from a team kitchen (the kitchen's LOBBY button).
+    leaveTeam() {
+      if (room && me()?.team) room.send('leaveTeam')
+    },
+    // The team this player cooks with ('' = on the street) and its shared state (TeamState: size,
+    // ovens, goalDone, goalCount), or null.
+    get team() {
+      return me()?.team || ''
+    },
+    get teamState() {
+      const t = me()?.team
+      return (t && room?.state?.teams?.get?.(t)) || null
+    },
+    get inTeam() {
+      return !!(me()?.team && room?.state?.teams?.get?.(me().team))
+    },
+    // Calls fn(player, sessionId) for every OTHER player on this player's team.
+    forTeammates(fn) {
+      const t = me()?.team
+      if (!t) return
+      room.state.players.forEach((p, sid) => {
+        if (sid !== room.sessionId && p.team === t) fn(p, sid)
+      })
+    },
+    // Who this player should see, as a { players: { forEach } } view for remotePlayers.update():
+    // in a kitchen only their own team (nobody when not on one, e.g. after reconnecting into
+    // another lobby), on the street only the players on the street.
+    roster(inKitchen) {
+      const players = room?.state?.players
+      const t = inKitchen ? me()?.team || '' : ''
+      return {
+        players: {
+          forEach(fn) {
+            if (!players || (inKitchen && !t)) return
+            players.forEach((p, sid) => {
+              if ((p.team || '') === t) fn(p, sid)
+            })
+          },
+        },
       }
-    },
-    // Team member: join the kitchen the host opened (`kitchen` { where }). True once in it.
-    async joinKitchenAt(where, ticket) {
-      if (!room || kind !== 'lobby' || !where) return false
-      try {
-        let c = client
-        let roomId = where
-        if (!NET.devServerUrl) {
-          const loc = await bloxity.locateRoom(where)
-          if (!loc) throw new Error('kitchen not found')
-          c = new Client(loc.endpoint)
-          roomId = loc.roomId
-        }
-        const r = await c.joinById(roomId, { ...joinOptions(), ticket })
-        const lobby = room
-        adopt(r, c, 'kitchen')
-        leaveRoom(lobby)
-        return true
-      } catch (err) {
-        console.warn('[net] could not join the team kitchen', err?.message || err)
-        return false
-      }
-    },
-    // Cooking offline (no kitchen room): leave the lobby so nobody else is drawn in this kitchen.
-    // backToLobby() matchmakes again.
-    goOffline() {
-      if (!room) return
-      const r = room
-      room = null
-      kind = ''
-      version++
-      leaveRoom(r)
-      bloxity.updateRoom('')
-      status('offline', 'kitchen')
-    },
-    // Out of the kitchen: leave it and matchmake into a lobby again.
-    backToLobby() {
-      if (kind === 'lobby') return
-      const r = room
-      room = null
-      kind = ''
-      version++
-      leaveRoom(r)
-      bloxity.updateRoom('')
-      connect()
     },
     get room() {
       return room

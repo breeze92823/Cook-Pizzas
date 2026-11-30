@@ -1,9 +1,9 @@
 import { KITCHEN } from '../config.js'
 
-// The shared oven's state: one pizza spot ("slot") per seat. In a team kitchen the server runs it
-// (backend KitchenRoom ovenLoad / ovenPull / ovenTake, KitchenState.ovens), so every chef sees the
-// same pizzas and anyone can pull a done one before it burns. Offline / no kitchen room = the same
-// rules run here with one slot. index.js draws the slots; this file only knows the timeline.
+// The shared oven's state: one pizza spot ("slot") per seat. On a team the server runs it (backend
+// teams.ts ovenLoad / ovenPull / ovenTake, the team's TeamState.ovens in the lobby room), so every
+// chef sees the same pizzas and anyone can pull a done one before it burns. Offline / no team = the
+// same rules run here with one slot. index.js draws the slots; this file only knows the timeline.
 //
 // A slot: { state: idle|load|bake|done|unload|ready, t (s in the state), tag (the loader's id for
 // the pizza), owner, ownerName, golden, recipe, prepTime, bake, bakeScore, burnt, puller,
@@ -64,11 +64,11 @@ export function createOvenShare(getNet = () => null) {
   }
   const online = () => {
     const n = bind()
-    return !!(n && n.kind === 'kitchen' && n.state?.ovens?.length)
+    return !!(n && n.teamState?.ovens?.length)
   }
 
   function syncViews(dt) {
-    const src = net.state.ovens
+    const src = net.teamState.ovens
     while (views.length < src.length) views.push({ ...blank(), srvT: -1, age: 0 })
     views.length = src.length
     src.forEach((s, i) => {

@@ -253,46 +253,45 @@ const kitchen = buildKitchen(scene, {
   setStunned(on) {
     player.stunned = on
   },
-  // chefs in the kitchen with you (you included): team cash bonus. Your team's kitchen room
-  // holds only your team, so it's everyone in it.
+  // chefs on your team still in the kitchen with you (you included): team cash bonus
   teamSize() {
-    return net.kind === 'kitchen' ? Math.max(1, net.state?.players?.size || 1) : 1
+    if (!net.inTeam) return 1
+    let n = 1
+    net.forTeammates(() => n++)
+    return n
   },
-  // a Bloxity friend is in this kitchen with you (friend bonus)
+  // a Bloxity friend is on your team in this kitchen (friend bonus)
   friendHere() {
-    if (net.kind !== 'kitchen' || !friends.size) return false
+    if (!net.inTeam || !friends.size) return false
     let yes = false
-    net.state?.players?.forEach((p, sid) => {
-      if (sid !== net.sessionId && p.userId && friends.has(p.userId)) yes = true
+    net.forTeammates((p) => {
+      if (p.userId && friends.has(p.userId)) yes = true
     })
     return yes
   },
-  // the team goal of this kitchen room ({ done, count }), null when solo / offline
+  // your team's goal ({ done, count }), null when solo / offline
   teamGoal() {
-    const st = net.kind === 'kitchen' ? net.state : null
+    const st = net.teamState
     return st && st.size > 1 && st.goalCount ? { done: st.goalDone, count: st.goalCount } : null
   },
   onSale() {
-    if (net.kind === 'kitchen') net.send('sale')
+    if (net.inTeam) net.send('sale')
   },
-  // the shared oven + prep spots run on the team's kitchen room (net is made further down)
+  // the shared oven + prep spots run on your team's state in the lobby room (net is made further down)
   net: () => net,
   seat() {
-    return net.kind === 'kitchen' ? Math.max(0, net.state?.players?.get?.(net.sessionId)?.seat ?? 0) : 0
+    return net.inTeam ? Math.max(0, net.state?.players?.get?.(net.sessionId)?.seat ?? 0) : 0
   },
   seats() {
-    return net.kind === 'kitchen' ? Math.max(1, net.state?.size || 1) : 1
+    return Math.max(1, net.teamState?.size || 1)
   },
   teammates() {
     const out = []
-    if (net.kind !== 'kitchen') return out
-    net.state?.players?.forEach((p, sid) => {
-      if (sid !== net.sessionId) out.push({ seat: p.seat, prep: p.prep })
-    })
+    net.forTeammates((p) => out.push({ seat: p.seat, prep: p.prep }))
     return out
   },
   onPrepStage(stage) {
-    if (net.kind === 'kitchen') net.send('prepStage', { stage })
+    if (net.inTeam) net.send('prepStage', { stage })
   },
   onTitle: () => {
     applyProfile()
@@ -321,7 +320,7 @@ function playIntro(team) {
     name: bloxity.displayName?.() || 'You',
     team,
     onVote() {
-      if (!net.online || net.kind !== 'kitchen') return false
+      if (!net.online || !net.inTeam) return false
       net.send('skipIntro')
       return true
     },
@@ -371,7 +370,7 @@ function exitKitchen() {
     setMode('character')
     syncYawToPlayer()
     hud.setShop(null)
-    net.backToLobby() // leave the team's kitchen room, matchmake into a lobby again
+    net.leaveTeam() // back on the street (same room: the team just ends for you)
   })
 }
 kitchen.ui.onLobby(exitKitchen)
@@ -456,7 +455,7 @@ function touchUse() {
 }
 installTouch({ mode: toggleMode, day: () => lighting.toggleDayNight(), respawn: respawnHere, use: touchUse })
 
-// --- Multiplayer (net/): a shared lobby room; each pad team gets its own private kitchen room ------
+// --- Multiplayer (net/): one shared lobby room; pad teams cook in it, each seeing only its own team ---
 const remotes = createRemotePlayers(scene)
 let wasOnline = false
 const net = createNet({
@@ -595,48 +594,17 @@ const REFUSED = {
   timeout: 'Team size not picked in time, the pad is free again',
   kitchen: 'Head back to the lobby first',
 }
-// A team member waiting for the host to open the kitchen: { team, ticket, done(ok) }.
-let waitingKitchen = null
-function waitForKitchen(m) {
-  return new Promise((done) => {
-    const timer = setTimeout(() => finish(false), NET.kitchenWaitSeconds * 1000)
-    function finish(ok) {
-      clearTimeout(timer)
-      if (waitingKitchen?.done === finish) waitingKitchen = null
-      done(ok)
-    }
-    waitingKitchen = { team: m.team, ticket: m.ticket, done: finish }
-  })
-}
-// The host opened it: { team, where }.
-net.on('kitchen', async (m) => {
-  const w = waitingKitchen
-  if (!w || m?.team !== w.team) return
-  waitingKitchen = null
-  w.done(await net.joinKitchenAt(m.where, w.ticket))
-})
 const pads = createPads(net, {
-  // A pad started: the host opens the team's private kitchen room, the others join it once the
-  // lobby says where it is, then everyone walks in. If that fails the chef cooks offline, out of
-  // the lobby room (LOBBY reconnects).
-  async onStart(m) {
-    if (m.failed && waitingKitchen) return waitingKitchen.done(false) // the host could not open it
+  // A pad started: the server put everyone on it on one team (same lobby room), so they all walk
+  // into the kitchen together and see only each other there. `failed` / offline = cook solo.
+  onStart(m) {
     if (inKitchen) return
     sfx.start()
     const n = m.members?.length || 1
-    let ok = false
-    if (m.team && !m.failed) {
-      if (m.host) ok = await net.openKitchen(m)
-      else {
-        hud.toast("Opening your team's kitchen...")
-        ok = await waitForKitchen(m)
-      }
-    }
-    if (!ok) net.goOffline() // never cook "offline" while still in the lobby room
-    if (m.team && !ok) hud.toast("Couldn't open your team's kitchen, cooking solo")
-    else hud.toast(n > 1 && ok ? `Team of ${n}, let's cook!` : "Let's cook!")
+    const team = !!m.team && !m.failed
+    hud.toast(team && n > 1 ? `Team of ${n}, let's cook!` : "Let's cook!")
     soloPending = false
-    enterKitchen(ok ? n : 1) // the intro's SKIP needs every member's vote
+    enterKitchen(team ? n : 1) // the intro's SKIP needs every member's vote
   },
   onRefused(m) {
     hud.toast(REFUSED[m.reason] || "Can't join that team")
@@ -652,7 +620,7 @@ function goToSlots() {
   syncYawToPlayer()
   hud.toast('Step on a slot to play: PLAY for solo, or a team slot!')
 }
-// The solo PLAY pad: online, the lobby makes a 1-seat kitchen room (answers `start`);
+// The solo PLAY pad: online, the lobby makes you a 1-seat team (answers `start`);
 // offline, straight in.
 let soloPending = false
 function playSolo() {
@@ -743,15 +711,23 @@ function poseNow() {
 let poseClock = 0
 let lastPose = ''
 let netVersion = 0
+let rosterView = ''
 function updateNet(dt) {
   pads.update(dt)
   padPanel.update(!inKitchen && pads.current >= 0 ? pads.view(pads.current) : null)
-  // Lobby <-> kitchen is a different room: rebuild the others quietly (no join / left toasts).
+  // A new room (reconnect): rebuild the others quietly (no join / left toasts).
   if (net.version !== netVersion) {
     netVersion = net.version
     remotes.clear()
   }
-  remotes.update(dt, net.state, net.sessionId, (kind, r, already) => {
+  // In the kitchen only your team is drawn, on the street only the street (net.roster). A team
+  // change (start / LOBBY) swaps everyone at once: rebuild quietly, like a room change.
+  const view = `${inKitchen}|${inKitchen ? net.team : ''}`
+  if (view !== rosterView) {
+    rosterView = view
+    remotes.clear()
+  }
+  remotes.update(dt, net.roster(inKitchen), net.sessionId, (kind, r, already) => {
     if (kind === 'join') {
       bloxity.reportPlayer(r.name, already)
       if (!already) hud.toast(`${r.name || 'A chef'} joined the pizzeria`)

@@ -28,12 +28,11 @@ export const LOBBY = {
 export const SPAWN = { x: 0, y: 0.05, z: 22 }
 
 // --- Multiplayer (src/net/, server: ../Cook-Pizzas-backend) -------------------------------------
-// A shared lobby room (up to `lobbyMax` players) where teams form on the pads; each team then gets
-// its own private kitchen room with one seat per member (up to `teamMax`, you included). Keep the
-// room names / sizes / pad rules in step with the backend's src/constants.ts.
+// One shared lobby room (up to `lobbyMax` players) where teams form on the pads and then cook, still
+// in that room: each team (up to `teamMax`, you included) sees only itself in its kitchen. Keep the
+// room name / sizes / pad rules in step with the backend's src/constants.ts.
 export const NET = {
   lobbyRoom: 'lobby',
-  kitchenRoom: 'kitchen',
   lobbyMax: 20,
   teamMax: 4,
   // Local dev only: a direct server URL (ws://localhost:2567) instead of the Bloxity matchmaker.
@@ -44,9 +43,6 @@ export const NET = {
   retry: { first: 1.5, max: 15, giveUpAfter: 60 }, // s: matchmaker backoff (cold start ~45 s)
   teamPads: 3, // LOBBY.pads 0..2 are team pads (server-run); the last one is the solo PLAY pad
   teamSizes: [1, 2, 3, 4],
-  // s: a team member waits this long for the host to open the kitchen (server KITCHEN_OPEN_SECONDS
-  // is 20 and answers `startFailed` then), else cooks offline.
-  kitchenWaitSeconds: 25,
   chapter: 'CHAPTER 1',
   // Where the Leave button / a refusal puts you: this far west of the pad (off it, on the concrete).
   padExitOffset: 4.2,
@@ -137,7 +133,7 @@ export const KITCHEN = {
   vacuumReach: 22, // the whole dough room
   autoReturn: 5, // m: a finished item flies back to empty hands within this range
   refill: 5, // s before a grabbed pile ball is replaced from the chute
-  clock: { start: 8 * 60, end: 24 * 60, minutesPerSecond: 2.5 }, // in-game minutes per real second (midnight = next day)
+  clock: { start: 8 * 60, end: 26 * 60, minutesPerSecond: 2.5 }, // in-game minutes per real second (2 AM = next day; 24:00+ shows as AM)
   // Daily goal (index.js goalOf): one per in-game day, its kind rotates (sell / earn / streak /
   // catch). `reward` x day in $, plus PROGRESS.goalWins Wins. Counts are capped so a goal always
   // fits in one day's customers.
@@ -155,14 +151,18 @@ export const KITCHEN = {
   // first shows up on the night number in `unlock`. Survive one = +$ (x cash multiplier). Revives
   // are bought with $ only (never gems/Robux): one free revive per night, packs, or the pass.
   night: {
-    start: 18 * 60, // dark from 6 PM until midnight (clock.end)
-    monstersFrom: 22 * 60, // monsters only come in the last 2 h: 10 PM to midnight (~48 s)
+    start: 18 * 60, // night from 6 PM until 2 AM (clock.end); the shop stays lit
+    monstersFrom: 24 * 60, // monsters only come in the last 2 h: midnight to 2 AM (~48 s)
     firstEvent: 7, // s after monstersFrom
     gap: [12, 20], // s between events
     unlock: { shadow: 1, faceless: 2, watcher: 3 },
     surviveReward: 120,
     nightBonus: 400, // x night number, at midnight
-    lights: 0.4, // ceiling lights at night (1 = day)
+    lights: 0.4, // ceiling lights while a monster is in (1 = day)
+    calmLights: 1, // ceiling lights the rest of the night: the shop stays lit for business
+    roomLights: 14, // warm night room lights (room.nightLights) at full
+    // The kitchen's own light level (KITCHEN_SKY night x this dimmer) when calm vs. during an event.
+    calmDimmer: 1,
     faceless: { warn: 10, walk: 2.6, chase: 7.2, catchR: 1.4, seeR: 5, sight: 16, peek: 5, maxT: 70 },
     shadow: { emerge: 1.4, dur: 10, crawl: 1.5, orbit: 2.4, moving: 0.7, grace: 0.45, lunge: 13, catchR: 1.2, hitR: 0.9 },
     watcher: { open: 1.6, dur: 13, drain: 0.34, refill: 0.2, cone: 0.9, pull: 0.32 },

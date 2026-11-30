@@ -10,7 +10,7 @@ import { roomOf } from './guide.js'
 import { buildFaceless, buildShadow, buildWatcher } from './monsters.js'
 import { createNightHud } from '../ui/nightHud.js'
 
-// Night in the pizzeria. From KITCHEN.night.start (6 PM) until midnight the lights drop (monsters only from night.monstersFrom, 10 PM), the HUD clock
+// Night in the pizzeria. From KITCHEN.night.start (6 PM) until 2 AM (clock.end) it is night; the shop stays lit except while a monster is in (monsters only from night.monstersFrom, midnight), the HUD clock
 // glitches and, every so often, something comes in (one at a time):
 // - THE SHADOW (night 1+): crawls out of the dark. "STAND STILL!" Move and it lunges. It hates light:
 //   a shotgun blast (the muzzle flash) drives it off.
@@ -209,7 +209,7 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
     if (quiet) return
     sfx.nightFall()
     const U = N().unlock
-    const sub = day === U.faceless ? 'NEW: The Faceless. When it knocks, HIDE in a locker!' : day === U.watcher ? "NEW: The Watcher. DON'T LOOK AT IT!" : day === U.shadow ? 'Something lives in the dark. If it comes: STAND STILL.' : 'Survive until midnight...'
+    const sub = day === U.faceless ? 'NEW: The Faceless. When it knocks, HIDE in a locker!' : day === U.watcher ? "NEW: The Watcher. DON'T LOOK AT IT!" : day === U.shadow ? 'Something lives in the dark. If it comes: STAND STILL.' : 'Monsters come at midnight. Survive until 2 AM...'
     if (bloodMoon) ui.banner(`BLOOD MOON · NIGHT ${day}`, `Everything comes faster tonight. Survive for ${N().bloodMoon.reward}x the dawn bonus!`, 'red')
     else ui.banner(`NIGHT ${day}`, sub, 'red')
     flickerBurst(bloodMoon ? 2.4 : 1.4)
@@ -884,22 +884,36 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
   nui.onLeave(leave)
 
   // --- Per frame ----------------------------------------------------------------------------------------------------------
-  function updateLights(dt, t) {
+  // The shop stays lit at night (business as usual); the lights only drop while a monster is in
+  // (or you are caught / down), easing in and out over ~0.5 s.
+  let darkK = 0
+  function updateLights(dt, monsters) {
     power += (powerWant - power) * Math.min(1, dt * (powerWant < power ? 6 : 1.5))
+    const dark = active && (!!ev || me === 'scare' || me === 'down')
+    darkK += ((dark ? 1 : 0) - darkK) * Math.min(1, dt * (dark ? 4 : 1.5))
     flickT = Math.max(0, flickT - dt)
-    if (active && !ev && Math.random() < dt * 0.08) {
-      flickT = rnd(0.15, 0.6)
+    // a random flicker now and then, only in the monster hours (10 PM on)
+    if (active && monsters && !ev && Math.random() < dt * 0.05) {
+      flickT = rnd(0.15, 0.4)
       sfx.flicker()
     }
     if (flickT > 0) {
-      flick = Math.random() < 0.45 ? rnd(0.02, 0.3) : 1
+      // calm flickers are a brief dip; during an event they black the room out
+      const low = darkK > 0.5 ? rnd(0.02, 0.3) : rnd(0.45, 0.75)
+      flick = Math.random() < 0.45 ? low : 1
       if (Math.random() < dt * 6) sfx.flicker()
     } else flick += (1 - flick) * Math.min(1, dt * 10)
-    const level = active ? (api.gear().generator ? N().gear.generatorLights : N().lights) * power * flick : 1
+    const eventL = api.gear().generator ? N().gear.generatorLights : N().lights
+    const base = N().calmLights + (eventL - N().calmLights) * darkK
+    const level = active ? base * (1 + (power - 1) * darkK) * flick : 1
     panel.color.copy(panelBase).multiplyScalar(level)
     room.bulbLight.intensity = bulbBase * level
-    lighting.setDimmer(active ? 0.15 + 0.85 * power * (0.3 + 0.7 * flick) : 1)
-    void t
+    // warm room lights: on all night, out with the power
+    const roomL = active ? N().roomLights * level : 0
+    for (const l of room.nightLights) l.intensity = roomL
+    const calmDim = N().calmDimmer * (0.3 + 0.7 * flick)
+    const eventDim = 0.15 + 0.85 * power * (0.3 + 0.7 * flick) * eventL
+    lighting.setDimmer(active ? calmDim + (eventDim - calmDim) * darkK : 1)
   }
   function updateGlitch(dt) {
     if (!active) return
@@ -951,6 +965,10 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
     },
     get freezeClock() {
       return me === 'scare' || me === 'down'
+    },
+    // midnight to 2 AM: monsters come, the shop is closed to customers
+    get monsterHours() {
+      return active && S.minutes >= N().monstersFrom
     },
     get event() {
       return ev?.kind ?? null
@@ -1029,6 +1047,8 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
       lighting.setDimmer(1)
       panel.color.copy(panelBase)
       room.bulbLight.intensity = bulbBase
+      for (const l of room.nightLights) l.intensity = 0
+      darkK = 0
     },
     update(dt, t, minutes, day, feetL) {
       camera.getWorldPosition(camPos)
@@ -1045,7 +1065,9 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
       if (active && monsters && !midnightWarned) {
         midnightWarned = true
         sfx.nightFall()
-        ui.banner(`IT'S LATE · NIGHT ${day}`, 'They are coming... Survive until midnight!', 'red')
+        ui.banner(`IT'S LATE · NIGHT ${day}`, 'The shop is closed. They are coming... Survive until 2 AM!', 'red')
+        // the customers still inside run off; nobody else comes in until morning
+        customers.panic()
         flickerBurst(1.4)
       }
       if (active && monsters && !ev && me === 'free') {
@@ -1058,9 +1080,10 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
       // targets for the look this frame (events raise them)
       want.tint = null
       want.k = 0
-      want.vhs = active ? 0.04 : 0
-      want.noise = active ? 0.05 : 0
-      want.vig = active ? 0.35 : 0
+      // calm night: only a light touch of the horror look (the lights are on)
+      want.vhs = active ? 0.02 : 0
+      want.noise = active ? 0.02 : 0
+      want.vig = active ? 0.15 : 0
       want.down = 0
       fovWant = 0
       roll = 0
@@ -1112,7 +1135,7 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
         }
       }
       document.body.classList.toggle('night-event', !!ev || me !== 'free')
-      updateLights(dt, t)
+      updateLights(dt, monsters)
       updateGlitch(dt)
       updateFear(dt)
       // ease the look
