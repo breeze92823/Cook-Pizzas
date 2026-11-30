@@ -2,7 +2,7 @@ import { ACESFilmicToneMapping, Clock, Group, PCFSoftShadowMap, PerspectiveCamer
 import { CAMERA, graphicsPreset, KITCHEN, LEADERBOARDS, LOBBY, NET, RENDER, SPAWN, SPAWN_FACING, TIME_OF_DAY, TRAFFIC } from './config.js'
 import * as bloxity from './bloxity.js'
 import { install as installInput, isLocked, onKey } from './input.js'
-import { installTouch } from './touch.js'
+import { installTouch, setTouchUse } from './touch.js'
 import { createPlayerBody, interpolate as interpolatePlayer, launch, player, resetPlayer, respawn } from './player.js'
 import { setCameraSensitivity, syncYawToPlayer, update as updateCamera } from './camera.js'
 import { isFirstPerson, lockMode, onModeChanged, setMode, toggleMode } from './modes.js'
@@ -275,6 +275,25 @@ const kitchen = buildKitchen(scene, {
   onSale() {
     if (net.kind === 'kitchen') net.send('sale')
   },
+  // the shared oven + prep spots run on the team's kitchen room (net is made further down)
+  net: () => net,
+  seat() {
+    return net.kind === 'kitchen' ? Math.max(0, net.state?.players?.get?.(net.sessionId)?.seat ?? 0) : 0
+  },
+  seats() {
+    return net.kind === 'kitchen' ? Math.max(1, net.state?.size || 1) : 1
+  },
+  teammates() {
+    const out = []
+    if (net.kind !== 'kitchen') return out
+    net.state?.players?.forEach((p, sid) => {
+      if (sid !== net.sessionId) out.push({ seat: p.seat, prep: p.prep })
+    })
+    return out
+  },
+  onPrepStage(stage) {
+    if (net.kind === 'kitchen') net.send('prepStage', { stage })
+  },
   onTitle: () => {
     applyProfile()
     hud.refresh()
@@ -416,9 +435,9 @@ onKey('KeyR', respawnHere)
 onKey('KeyE', runTarget)
 onKey('KeyQ', () => inKitchen && kitchen.drop())
 onKey('KeyT', () => inKitchen && !hud.isPanelOpen() && !kitchen.prepActive && kitchen.cycleRecipe()) // recipe picker
-// Hotbar: 1 = shotgun (toggle), 2 = back to what you hold.
+// Hotbar: 1 = shotgun (toggle), 2-5 = the item slots (what you carry: pizzas ride in the free ones).
 onKey('Digit1', () => inKitchen && !hud.isPanelOpen() && kitchen.toggleGun())
-onKey('Digit2', () => inKitchen && kitchen.setGunOut(false))
+for (let i = 0; i < 4; i++) onKey(`Digit${i + 2}`, () => inKitchen && !hud.isPanelOpen() && kitchen.selectSlot(i))
 // First person in the kitchen: a click (with the cursor captured) uses what you look at, or fires the shotgun.
 renderer.domElement.addEventListener('pointerdown', (e) => {
   if (!inKitchen || e.button !== 0 || kitchen.prepActive || hud.isPanelOpen()) return
@@ -429,7 +448,13 @@ onKey('KeyM', () => {
   setMuted(!isMuted())
   hud.toast(isMuted() ? 'Sound off' : 'Sound on')
 })
-installTouch({ mode: toggleMode, day: () => lighting.toggleDayNight(), respawn: respawnHere })
+// USE (touch): the E key, or FIRE while the shotgun is out.
+const touchFires = () => inKitchen && kitchen.gunOut && !kitchen.prepActive && !hud.isPanelOpen()
+function touchUse() {
+  if (touchFires()) kitchen.fire()
+  else runTarget()
+}
+installTouch({ mode: toggleMode, day: () => lighting.toggleDayNight(), respawn: respawnHere, use: touchUse })
 
 // --- Multiplayer (net/): a shared lobby room; each pad team gets its own private kitchen room ------
 const remotes = createRemotePlayers(scene)
@@ -570,18 +595,48 @@ const REFUSED = {
   timeout: 'Team size not picked in time, the pad is free again',
   kitchen: 'Head back to the lobby first',
 }
+// A team member waiting for the host to open the kitchen: { team, ticket, done(ok) }.
+let waitingKitchen = null
+function waitForKitchen(m) {
+  return new Promise((done) => {
+    const timer = setTimeout(() => finish(false), NET.kitchenWaitSeconds * 1000)
+    function finish(ok) {
+      clearTimeout(timer)
+      if (waitingKitchen?.done === finish) waitingKitchen = null
+      done(ok)
+    }
+    waitingKitchen = { team: m.team, ticket: m.ticket, done: finish }
+  })
+}
+// The host opened it: { team, where }.
+net.on('kitchen', async (m) => {
+  const w = waitingKitchen
+  if (!w || m?.team !== w.team) return
+  waitingKitchen = null
+  w.done(await net.joinKitchenAt(m.where, w.ticket))
+})
 const pads = createPads(net, {
-  // The lobby made the team's private kitchen room: join it (same server), then walk in. If it
-  // can't be reached the team member cooks offline (LOBBY reconnects).
+  // A pad started: the host opens the team's private kitchen room, the others join it once the
+  // lobby says where it is, then everyone walks in. If that fails the chef cooks offline, out of
+  // the lobby room (LOBBY reconnects).
   async onStart(m) {
+    if (m.failed && waitingKitchen) return waitingKitchen.done(false) // the host could not open it
+    if (inKitchen) return
     sfx.start()
     const n = m.members?.length || 1
-    let ok = true
-    if (m.roomId) ok = await net.joinKitchen(m.roomId, m.ticket)
-    if (!ok || m.failed) hud.toast("Couldn't open your team's kitchen, cooking solo")
-    else hud.toast(n > 1 ? `Team of ${n}, let's cook!` : "Let's cook!")
+    let ok = false
+    if (m.team && !m.failed) {
+      if (m.host) ok = await net.openKitchen(m)
+      else {
+        hud.toast("Opening your team's kitchen...")
+        ok = await waitForKitchen(m)
+      }
+    }
+    if (!ok) net.goOffline() // never cook "offline" while still in the lobby room
+    if (m.team && !ok) hud.toast("Couldn't open your team's kitchen, cooking solo")
+    else hud.toast(n > 1 && ok ? `Team of ${n}, let's cook!` : "Let's cook!")
     soloPending = false
-    enterKitchen(ok && !m.failed ? n : 1) // the intro's SKIP needs every member's vote
+    enterKitchen(ok ? n : 1) // the intro's SKIP needs every member's vote
   },
   onRefused(m) {
     hud.toast(REFUSED[m.reason] || "Can't join that team")
@@ -774,6 +829,7 @@ function frame() {
   progress.tick(realDt)
   updateNet(realDt)
   updatePrompt(kitchenTarget)
+  setTouchUse(target?.action, !!target, touchFires())
   if (classScreen.isOpen) classScreen.render(realDt)
   else postfx.render()
 

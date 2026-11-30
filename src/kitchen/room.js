@@ -585,6 +585,8 @@ export function buildRoom(scene, { shadows = true } = {}) {
   })
 
   // --- Prep spot tools (animated, not baked) ---------------------------------------------------------------------------
+  // One spot per seat (K.prepSpots): your own spot has the live tools prep.js animates; the others
+  // get a still copy (shown while that seat is in the team) so teammates' stations look equipped.
   const top = isl.top
   const P = K.prep
   const pin = rollingPin()
@@ -612,6 +614,49 @@ export function buildRoom(scene, { shadows = true } = {}) {
   const prepSign = pillSign('PREP TABLE', SCHEMES.yellow, { width: 1.4, aspect: 0.3 })
   prepSign.sprite.position.set(P, top + 1.95, isl.z - 0.9)
   root.add(prepSign.sprite)
+  // still copies for the other seats' spots
+  const spots = K.prepSpots.map((x, i) => {
+    const g = new Group()
+    const pc = rollingPin()
+    pc.position.set(x - 1.0, top + 0.063, isl.z - 0.15)
+    pc.rotation.y = Math.PI / 2
+    g.add(pc)
+    for (let j = 0; j < 3; j++) {
+      const b = sauceBottle()
+      b.position.set(x + 0.85 + (j % 2) * 0.17, top, isl.z - 0.72 + j * 0.16)
+      g.add(b)
+    }
+    const bw = cheeseBowl()
+    bw.position.set(x + 1.0, top, isl.z + 0.55)
+    g.add(bw)
+    const sign = pillSign(`PREP ${i + 1}`, SCHEMES.yellow, { width: 1.1, aspect: 0.3 })
+    sign.sprite.position.set(x, top + 1.85, isl.z - 0.9)
+    g.add(sign.sprite)
+    g.visible = false
+    root.add(g)
+    return { x, group: g }
+  })
+  let spotI = 0
+  // Moves your live tools to spot i and shows the still copies of the other seats in use (n).
+  function setPrepSpot(i, n = 1) {
+    i = Math.max(0, Math.min(spots.length - 1, i))
+    spots.forEach((s, j) => (s.group.visible = j !== i && j < n))
+    const dx = spots[i].x - spots[spotI].x
+    spotI = i
+    if (dx) {
+      pinRest.x += dx
+      pinPivot.position.x += dx
+      for (const b of bottles) {
+        b.rest.x += dx
+        b.obj.position.x += dx
+      }
+      bowlRest.x += dx
+      bowlPivot.position.x += dx
+      prepSign.sprite.position.x += dx
+    }
+    prepSign.set(n > 1 ? `YOUR TABLE (${i + 1})` : 'PREP TABLE', SCHEMES.yellow)
+    return spots[i].x
+  }
   const ovenSign = pillSign('OVEN', SCHEMES.red, { width: 1.5, aspect: 0.34 })
   ovenSign.sprite.position.set(K.oven.x, 3.95, K.oven.z + 0.6)
   root.add(ovenSign.sprite)
@@ -640,7 +685,8 @@ export function buildRoom(scene, { shadows = true } = {}) {
     bottles,
     bowlPivot,
     bowlRest,
-    bell: { group: bell, dome: bellDome, sign: bellSign },
+    setPrepSpot,
+    bell:{ group: bell, dome: bellDome, sign: bellSign },
     doors,
     pads,
     board,

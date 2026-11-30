@@ -17,7 +17,7 @@
 }
 #cls.on { display: block; }
 /* the game's own HUD / touch controls hide while the studio is up */
-body.cls-open #hud, body.cls-open #touch, body.cls-open .touch, body.cls-open #k-hud { visibility: hidden; }
+body.cls-open #hud, body.cls-open .touch-root, body.cls-open #k-hud { visibility: hidden; }
 #cls * { box-sizing: border-box; }
 #cls button { font: inherit; color: inherit; border: 0; padding: 0; background: none; touch-action: manipulation; }
 #cls .hit { cursor: pointer; }

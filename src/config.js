@@ -44,6 +44,9 @@ export const NET = {
   retry: { first: 1.5, max: 15, giveUpAfter: 60 }, // s: matchmaker backoff (cold start ~45 s)
   teamPads: 3, // LOBBY.pads 0..2 are team pads (server-run); the last one is the solo PLAY pad
   teamSizes: [1, 2, 3, 4],
+  // s: a team member waits this long for the host to open the kitchen (server KITCHEN_OPEN_SECONDS
+  // is 20 and answers `startFailed` then), else cooks offline.
+  kitchenWaitSeconds: 25,
   chapter: 'CHAPTER 1',
   // Where the Leave button / a refusal puts you: this far west of the pad (off it, on the concrete).
   padExitOffset: 4.2,
@@ -65,9 +68,18 @@ export const KITCHEN = {
   // Outside: sidewalk, a two-lane road with traffic, the far sidewalk; walls of neighbouring
   // buildings and invisible fences keep the player on the street.
   outside: { x0: -40, x1: 40, walk: 20, road: [20, 30], z1: 36, lanes: [22.6, 27.4], cars: 4, carSpeed: 9 },
-  island: { x0: -2, x1: 9, z: -6, depth: 2.2, top: 1.06 }, // the long prep table
-  prep: 3.4, // x of the prep spot on the island (roll, sauce, cheese happen here)
+  island: { x0: -2, x1: 10.8, z: -6, depth: 2.2, top: 1.06 }, // the long prep table
+  prep: 3.4, // x of the prep spot on the island (roll, sauce, cheese happen here) = prepSpots[0]
+  // One prep spot per seat in a team kitchen (server PlayerState.seat): seat 0 (solo) keeps `prep`.
+  prepSpots: [3.4, 6.2, 0.6, 9.0],
   oven: { x: 12.6, z: -11.2 },
+  // The shared oven (one pizza spot per seat; the team kitchen room runs it, see the backend's
+  // OVEN_* constants: keep load / unload / reserve in step). Anyone may pull a done pizza; a ready
+  // one waits on the shelf for its owner `reserve` s, then anyone may take it.
+  ovenShare: { load: 1.55, unload: 1.1, reserve: 20 },
+  // Hotbar (keys 2-5, tap a slot): pizzas you carry at once. `slots` to start; the Pizza Rack
+  // upgrades (`slots` in KITCHEN.upgrades, $ only) add more.
+  hotbar: { slots: 2, max: 4 },
   // The walk-in cold room behind the kitchen's back wall (coldroom.js). The Boss is trapped inside:
   // its door (`door` = x range of the opening in the north wall) is packed solid with dough.
   // Freeing The Boss (rescue.js): `burn` s of flamethrower on the door; he pays you back `reward`
@@ -139,12 +151,13 @@ export const KITCHEN = {
   // Shotgun feel (shooting.js): buckshot pellets + cone, view kick (rad), hit-stop (real s) and
   // slow motion (real s at slowScale, easing back) when an anomaly is hit.
   shoot: { pellets: 8, spread: 0.05, recoil: 0.075, hitStop: 0.075, slowmo: 0.55, slowScale: 0.28 },
-  // Night (night.js): from `start` until midnight the lights die down and things come in. Each kind
+  // Night (night.js): from `start` until midnight the lights die down; from `monstersFrom` things come in. Each kind
   // first shows up on the night number in `unlock`. Survive one = +$ (x cash multiplier). Revives
   // are bought with $ only (never gems/Robux): one free revive per night, packs, or the pass.
   night: {
-    start: 18 * 60,
-    firstEvent: 7, // s after nightfall
+    start: 18 * 60, // dark from 6 PM until midnight (clock.end)
+    monstersFrom: 22 * 60, // monsters only come in the last 2 h: 10 PM to midnight (~48 s)
+    firstEvent: 7, // s after monstersFrom
     gap: [12, 20], // s between events
     unlock: { shadow: 1, faceless: 2, watcher: 3 },
     surviveReward: 120,
@@ -176,7 +189,10 @@ export const KITCHEN = {
     // The reference sold it for Robux; here it is $ (or Wins), priced as the first big goal after the
     // starter upgrades. Shown on its own card in the TOOLS tab, not in the upgrades grid.
     { id: 'flamethrower', name: 'Flamethrower', price: 3000, wins: 2000, flame: true, desc: 'DESTROY THE DOUGH! Melt the cold room door and free The Boss.' },
+    // Pizza Racks: more hotbar slots (KITCHEN.hotbar); the big one needs the first.
+    { id: 'rack', name: 'Pizza Rack', price: 1800, slots: 3, desc: 'Carry 3 pizzas at once (hotbar slot 4)' },
     { id: 'sign', name: 'Neon Sign', price: 2000, desc: 'Customers come 25% more often', rate: 0.25 },
+    { id: 'rack2', name: 'Big Pizza Rack', price: 7500, slots: 4, needs: 'rack', desc: 'Carry 4 pizzas at once (hotbar slot 5)' },
     { id: 'vacuum', name: 'Dough Vacuum', price: 4000, wins: 2500, tool: true, dough: 12, desc: 'Sucks up 12 dough from across the room.', extra: 'Prep + oven 50% faster too' },
     { id: 'safe', name: 'Cash Safe', price: 8000, desc: 'Keep 85% of your cash if the night gets you (instead of 50%)' },
     { id: 'ads', name: 'Billboard Ad', price: 12000, desc: 'Customers come 25% more often', rate: 0.25 },

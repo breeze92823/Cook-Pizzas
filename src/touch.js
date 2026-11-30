@@ -3,8 +3,10 @@
 // they are using). Everything feeds inputState via input.js:
 //   left zone   - floating joystick (appears under the thumb) -> move, analog
 //   right zone  - one-finger drag -> look, two-finger pinch -> zoom
-//   buttons     - jump, sprint (toggle), camera mode, plus day-night/respawn
+//   buttons     - jump, use (the E key: interact / FIRE with the shotgun out), sprint (toggle),
+//                 camera mode, plus day-night/respawn
 import './touch.css'
+import './ui/mobile.css'
 import { COARSE_POINTER, TOUCH } from './config.js'
 import { inputState, requestLock, setTouchMove, setTouchSprint } from './input.js'
 
@@ -142,7 +144,21 @@ function installLook(zone) {
   zone.addEventListener('pointercancel', lift)
 }
 
-// actions: { mode, day, respawn } callbacks (the menu is Boxity's toolbar).
+// The USE button's face: what E would do right now (main.js calls this every frame; only
+// changes touch the DOM). label = short action text, live = something to act on, fire = shotgun out.
+let useBtn = null
+let useKey = ''
+export function setTouchUse(label, live, fire) {
+  if (!useBtn) return
+  const key = `${label}|${live}|${fire}`
+  if (key === useKey) return
+  useKey = key
+  useBtn.querySelector('span').textContent = fire ? 'FIRE' : label || 'USE'
+  useBtn.classList.toggle('live', !!live && !fire)
+  useBtn.classList.toggle('fire', !!fire)
+}
+
+// actions: { mode, day, respawn, use } callbacks (the menu is Boxity's toolbar).
 export function installTouch(actions) {
   const root = el('div', 'touch-root')
   const left = el('div', 'touch-zone touch-left')
@@ -158,7 +174,9 @@ export function installTouch(actions) {
 
   let sprinting = false
   const cluster = el('div', 'touch-cluster')
+  useBtn = button('use', '<span>USE</span>', () => actions.use?.())
   cluster.append(
+    useBtn,
     button('mode', 'CAM', actions.mode),
     button('sprint', 'RUN', (b) => {
       sprinting = !sprinting

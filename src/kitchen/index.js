@@ -11,6 +11,7 @@ import { buildConveyor } from './conveyor.js'
 import { createCustomers } from './customers.js'
 import { createGuide, roomOf } from './guide.js'
 import { createPrep } from './prep.js'
+import { createOvenShare } from './ovenShare.js'
 import { createStreet } from './street.js'
 import { DOUGH_R, PizzaItem } from './pizza.js'
 import { createKitchenHud, ICON } from '../ui/kitchenHud.js'
@@ -46,7 +47,11 @@ const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2)
 // teamSize(): chefs in the kitchen including you (team cash bonus); onTitle(): the name tag changed.
 // friendHere(): a Bloxity friend shares this kitchen; teamGoal(): { done, count } or null;
 // onSale(): a pizza was sold (counts toward the team goal on the server).
-export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, player, setStunned, lighting, teamSize = () => 1, onTitle = () => {}, friendHere = () => false, teamGoal = () => null, onSale = () => {} }) {
+// net(): the room connection (the shared oven runs on the kitchen room; null = offline).
+// seat(): your seat in the team kitchen (your prep spot), seats(): how many seats it has,
+// teammates(): [{ seat, prep }] of the others (their prep spot's pizza stage),
+// onPrepStage(stage): your prep spot's pizza changed ('' = none).
+export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, player, setStunned, lighting, teamSize = () => 1, onTitle = () => {}, friendHere = () => false, teamGoal = () => null, onSale = () => {}, net = () => null, seat = () => 0, seats = () => 1, teammates = () => [], onPrepStage = () => {} }) {
   const K = KITCHEN
   const O = K.origin
   const P = progress.P
@@ -239,10 +244,80 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
   }
   const flying = (item) => flights.some((f) => f.item === item)
 
+  // --- Hotbar: slots[sel] is what is in your hands (`held`); the other slots ride along hidden ----------------
+  // (keys 2-5 / tap a slot). Finished pizzas from the oven or the crate go to a free slot when your
+  // hands are busy, so you can carry several and pick the one a customer wants.
+  const HB = K.hotbar
+  const slots = new Array(HB.max).fill(null)
+  let sel = 0
   let held = null
-  function toHand(item, opts = {}) {
+  const slotCount = () => K.upgrades.reduce((n, u) => (u.slots && owns(u.id) ? Math.max(n, u.slots) : n), HB.slots)
+  function setHeld(item) {
+    slots[sel] = item
     held = item
+  }
+  function toHand(item, opts = {}) {
+    setHeld(item)
     fly(item, handAnchor(), { pose: handPose, dur: 0.32, arc: 0.3, ...opts })
+  }
+  function freePocket() {
+    const n = slotCount()
+    for (let i = 0; i < n; i++) if (i !== sel && !slots[i]) return i
+    return -1
+  }
+  const canReceive = () => !held || freePocket() >= 0
+  const isBaked = (it) => it?.stage === 'baked'
+  const iconOf = (it) => (it ? (it.stage === 'dough' ? (it.golden ? 'golden' : 'dough') : it.stage === 'baked' ? 'pizza' : 'raw') : null)
+  const bakedSlots = () => slots.map((it, i) => (i < slotCount() && isBaked(it) ? i : -1)).filter((i) => i >= 0)
+  // A finished item comes to you: into empty hands, else into a free hotbar slot. False = no room.
+  function receive(item, opts = {}) {
+    if (!held) {
+      toHand(item, opts)
+      return true
+    }
+    const i = freePocket()
+    if (i < 0) return false
+    slots[i] = item
+    fly(item, handAnchor(), {
+      dur: opts.dur ?? 0.4,
+      arc: opts.arc ?? 0.4,
+      onDone() {
+        if (slots[sel] !== item) item.obj.parent?.remove(item.obj)
+      },
+    })
+    ui.slotPop(i)
+    return true
+  }
+  // Takes slot i into your hands (the shotgun goes away); what you held rides in its slot.
+  function selectSlot(i) {
+    if (i < 0 || i >= slotCount() || prep.active || night.busy) return false
+    if (held && flying(held)) return false
+    if (gunOut) setGunOut(false)
+    if (i === sel) return true
+    if (held) held.obj.parent?.remove(held.obj)
+    sel = i
+    held = slots[i]
+    if (held && !flying(held)) {
+      const a = handAnchor()
+      a.add(held.obj)
+      handPose(held, a, held.obj)
+      held.obj.visible = true
+    }
+    sfx.click()
+    return true
+  }
+  // After a rebirth (fewer slots): what no longer fits moves into the slots you have, or is dropped.
+  function fitSlots() {
+    const n = slotCount()
+    if (sel >= n) selectSlot(0)
+    for (let i = n; i < slots.length; i++) {
+      const it = slots[i]
+      if (!it) continue
+      slots[i] = null
+      const j = slots.findIndex((x, k) => k < n && !x)
+      if (j >= 0) slots[j] = it
+      else dropItem(it)
+    }
   }
   function setFirstPerson(fp) {
     firstPerson = fp
@@ -254,7 +329,51 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
   }
 
   // --- Prep table -----------------------------------------------------------------------------------------------
+  const isl = K.island
+  const top = isl.top
+  const prepAt = [K.prep, top + 0.25, isl.z]
+  // Each seat of a team kitchen has its own spot on the island (K.prepSpots); solo = seat 0 = K.prep.
   let tableItem = null
+  let prepX = K.prep
+  let seatKey = ''
+  let sentStage = ''
+  // Moves your spot to your seat (only while nothing of yours is on the table).
+  function syncSeat() {
+    const n = Math.max(1, Math.min(K.prepSpots.length, seats()))
+    const my = Math.max(0, Math.min(n - 1, seat()))
+    const key = `${my}|${n}`
+    if (key === seatKey || prep.active || tableItem) return
+    seatKey = key
+    prepX = room.setPrepSpot(my, n)
+    prep.setSpot(prepX)
+    prepAt[0] = prepX
+  }
+  // Teammates' pizzas on their spots (from the server roster): stand-ins at the same stage.
+  const tables = new Map() // seat -> { stage, item }
+  function syncTables() {
+    const want = new Map()
+    const mySeat = seatKey ? +seatKey.split('|')[0] : 0
+    for (const p of teammates()) if (p.prep && p.seat >= 0 && p.seat < K.prepSpots.length && p.seat !== mySeat) want.set(p.seat, p.prep)
+    for (const [st, tb] of tables) {
+      if (want.get(st) === tb.stage) continue
+      root.remove(tb.item.obj)
+      tb.item.dispose()
+      tables.delete(st)
+    }
+    for (const [st, stage] of want) {
+      if (tables.has(st)) continue
+      const item = new PizzaItem(false, false).dressAs(stage)
+      item.obj.position.set(K.prepSpots[st], top + 0.003, isl.z + 0.08)
+      root.add(item.obj)
+      tables.set(st, { stage, item })
+    }
+    // tell the team what is on your own spot
+    const mine = tableItem && !flying(tableItem) ? tableItem.stage : ''
+    if (mine !== sentStage) {
+      sentStage = mine
+      onPrepStage(mine === 'baked' ? '' : mine)
+    }
+  }
   const prep = createPrep({
     root,
     room,
@@ -288,7 +407,9 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     endPrepUi()
   })
 
-  // --- Oven ------------------------------------------------------------------------------------------------------
+  // --- Oven: shared by the team (ovenShare.js runs the timeline, here it is drawn) ---------------------------------
+  // One pizza spot per seat. Anyone can pull a done pizza out (a teammate saves yours from burning);
+  // a ready one waits on the shelf in front for its owner for a while, then anyone may take it.
   const ov = room.oven
   const ox = K.oven.x
   const oz = K.oven.z
@@ -297,154 +418,308 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
   const peelAnchor = new Object3D()
   peelAnchor.position.y = 0.014
   peel.add(peelAnchor)
-  const ovenIn = new Object3D()
-  ovenIn.position.set(ox, ov.mouthY + 0.001, oz + 0.05)
-  root.add(ovenIn)
-  const ovenReady = new Object3D()
-  ovenReady.position.set(ox, 1.0 + 0.12 + 0.002, oz + 1.25)
-  root.add(ovenReady)
   const front = new Vector3(ox, ov.mouthY + 0.02, oz + 2.25)
-  const inside = new Vector3(ox, ov.mouthY + 0.02, oz + 0.15)
-  const oven = { item: null, state: 'idle', t: 0, roar: 0 }
+  const share = createOvenShare(net)
+  // where each slot's pizza bakes (by how many slots the oven has) and waits on the shelf
+  const INSIDE = { 1: [[0, 0.05]], 2: [[-0.47, 0.05], [0.47, 0.05]], 3: [[-0.47, 0.27], [0.47, 0.27], [0, -0.62]], 4: [[-0.47, 0.27], [0.47, 0.27], [-0.47, -0.62], [0.47, -0.62]] }
+  const SHELF = [[0, 0], [-1.0, 0], [1.0, 0], [0, 0.07]]
+  const slotIn = []
+  const slotShelf = []
+  const slotInside = [] // the peel's target for each slot
+  for (let i = 0; i < 4; i++) {
+    const a = new Object3D()
+    root.add(a)
+    slotIn.push(a)
+    const b = new Object3D()
+    b.position.set(ox + SHELF[i][0], 1.0 + 0.12 + 0.002 + SHELF[i][1], oz + 1.25)
+    root.add(b)
+    slotShelf.push(b)
+    slotInside.push(new Vector3())
+  }
+  let laidOut = 0
+  function layout(n) {
+    n = Math.max(1, Math.min(4, n))
+    if (n === laidOut) return
+    laidOut = n
+    INSIDE[n].forEach(([x, z], i) => {
+      slotIn[i].position.set(ox + x, ov.mouthY + 0.001, oz + z)
+      slotInside[i].set(ox + x, ov.mouthY + 0.02, oz + z + 0.1)
+    })
+  }
+  const vis = [] // what this client draws per slot: { tag, item, own, phase, inFx }
+  const mine = new Map() // tag -> your own PizzaItem while it is in the oven
+  let pendingTake = null // { slot, tag, t } while your take waits for the server
+  const oven = { roar: 0, share, vis }
   const peelTo = (pos, rx, ry, k) => {
     peel.position.lerp(pos, k)
     peel.rotation.x += (rx - peel.rotation.x) * k
     peel.rotation.y += (ry - peel.rotation.y) * k
     peel.rotation.z += (0 - peel.rotation.z) * k
   }
-  function startBake() {
-    const item = held
-    held = null
-    oven.item = item
-    oven.state = 'load'
-    oven.t = 0
-    fly(item, peelAnchor, { dur: 0.45, arc: 0.35 })
-  }
   const bakeTime = () => K.bake / (speedMult() * perks().oven)
   const wp = new Vector3()
-  // Takes the pizza out after the ding: the bake score is how soon you pulled it.
-  function pullOven(burnt = false) {
-    if (oven.state !== 'done' || !oven.item) return false
-    const Q = K.quality
-    const item = oven.item
-    item.burnt = burnt
-    item.bakeScore = burnt ? 0 : oven.t <= Q.perfect ? 1 : Q.overBake
-    oven.state = 'unload'
-    oven.t = 0
-    if (burnt) {
-      sfx.error()
-      ui.banner('BURNT!', 'Pull it out right after the ding next time', 'red')
-      progress.bookAdd('kitchen', 'burnt')
-    } else if (item.bakeScore === 1) {
-      sfx.perfect()
-      ui.banner('PERFECT BAKE!', starsText(starsOf(item)), 'green')
-    } else ui.banner('A bit over-baked', starsText(starsOf(item)))
+  const ownerHere = (sid) => !share.online || !!net()?.state?.players?.has?.(sid)
+  const recipeById = (id) => (id === 'plain' || !id ? false : RECIPES.find((r) => r.id === id) ?? true)
+  // The over-baked / burnt look of a pizza pulled late.
+  const finishLook = (item, burnt, score) => {
+    if (burnt) item.overbake(1)
+    else if (score > 0 && score < 1) item.overbake(0.55)
+  }
+  // A pizza this client did not make: rebuilt from the slot's data.
+  function makePizza(d, stage) {
+    const item = new PizzaItem(!!d.golden, recipeById(d.recipe)).dressAs(stage)
+    item.prepTime = d.prepTime ?? 0
+    return item
+  }
+  function cancelFlight(item) {
+    for (let i = flights.length - 1; i >= 0; i--) {
+      if (flights[i].item !== item) continue
+      flights[i].anchor.remove(flights[i].ghost)
+      flights.splice(i, 1)
+    }
+  }
+  const place = (item, anchor) => {
+    cancelFlight(item)
+    anchor.add(item.obj)
+    item.obj.position.set(0, 0, 0)
+    item.obj.quaternion.identity()
+    item.obj.scale.set(1, 1, 1)
+  }
+  function releaseVis(v) {
+    if (v.item) {
+      cancelFlight(v.item)
+      v.item.obj.parent?.remove(v.item.obj)
+      v.item.dispose()
+    }
+    mine.delete(v.tag)
+    v.item = null
+    v.tag = ''
+    v.phase = 'idle'
+  }
+  // Puts the cheesed pizza in your hands into a free slot.
+  function startBake() {
+    const i = share.freeSlot()
+    if (i < 0 || !held) return false
+    const item = held
+    setHeld(null)
+    const tag = Math.random().toString(36).slice(2, 12)
+    mine.set(tag, item)
+    fly(item, peelAnchor, { dur: 0.45, arc: 0.35 })
+    share.load(i, { tag, golden: item.golden, recipe: recipeIdOf(item), prepTime: item.prepTime, bake: bakeTime() })
     return true
   }
+  function takeSlot(i) {
+    const s = share.slots[i]
+    if (!s || s.state !== 'ready' || !canReceive() || pendingTake) return false
+    pendingTake = { slot: i, tag: s.tag, t: 0 }
+    share.take(i)
+    return true
+  }
+  // Someone pulled a pizza out (or it burnt): who did, and whose it was.
+  share.on('pulled', (m) => {
+    const v = vis[m.slot]
+    const it = v && v.tag === m.tag ? v.item : null
+    if (it) {
+      it.burnt = !!m.burnt
+      it.bakeScore = m.score
+    }
+    const me = share.me
+    const yours = m.owner === me
+    if (m.burnt) {
+      if (yours) {
+        sfx.error()
+        ui.banner('BURNT!', 'Pull it out right after the ding next time', 'red')
+        progress.bookAdd('kitchen', 'burnt')
+      } else hud.toast(`${m.ownerName}'s pizza burnt!`)
+      return
+    }
+    if (m.by === me) {
+      if (m.score === 1) sfx.perfect()
+      const st = it ? starsText(starsOf(it)) : ''
+      if (yours) ui.banner(m.score === 1 ? 'PERFECT BAKE!' : 'A bit over-baked', st, m.score === 1 ? 'green' : '')
+      else ui.banner('You saved it!', `${m.ownerName}'s pizza goes on the shelf for them`, 'green')
+    } else if (yours) hud.toast(`${m.byName} pulled your pizza out for you!`)
+  })
+  // Your take went through: the pizza comes to your hands (or a free hotbar slot).
+  share.on('taken', (m) => {
+    const v = vis[m.slot]
+    let item = v && v.tag === m.tag ? v.item : null
+    if (item) {
+      v.item = null
+      v.tag = ''
+      v.phase = 'idle'
+    } else {
+      item = makePizza(m, 'baked')
+      finishLook(item, m.burnt, m.bakeScore)
+      place(item, slotShelf[m.slot] ?? slotShelf[0])
+    }
+    mine.delete(m.tag)
+    pendingTake = null
+    cancelFlight(item)
+    if (item.stage !== 'baked') item.setStage('baked')
+    item.bakeScore = m.bakeScore
+    item.burnt = !!m.burnt
+    item.prepTime = m.prepTime ?? item.prepTime
+    if (!receive(item, { dur: 0.5, arc: 0.5 })) dropItem(item)
+    ui.banner(item.golden ? 'Golden pizza!' : 'Pizza ready!', m.owner !== share.me && m.ownerName ? `${m.ownerName}'s pizza: sell it at the counter` : 'Sell it at the counter')
+  })
+  share.on('refused', (m) => {
+    if (m.kind === 'load') {
+      const it = mine.get(m.tag)
+      mine.delete(m.tag)
+      if (it) {
+        cancelFlight(it)
+        if (!receive(it)) dropItem(it)
+      }
+      sfx.error()
+      hud.toast('The oven is full!')
+    } else {
+      pendingTake = null
+      sfx.error()
+      hud.toast('Someone else took that one')
+    }
+  })
+  function resetOvenVis() {
+    for (const v of vis) releaseVis(v)
+    for (const it of mine.values()) {
+      cancelFlight(it)
+      it.obj.parent?.remove(it.obj)
+      it.dispose()
+    }
+    mine.clear()
+    pendingTake = null
+  }
+  // A slot entered a new state.
+  function onPhase(v, s, i, feet) {
+    const item = v.item
+    const me = share.me
+    if (s.state === 'done') {
+      item.setStage('baked')
+      sfx.ding()
+      fx.burst(ox + O.x, 1.6, oz + O.z + 1.1, { n: 18, speed: [0.3, 1], up: 1.2, color: '#ffffff', layer: 'soft', size: [0.2, 0.4], life: [0.8, 1.4], gravity: 0.6, shape: fx.DOT })
+      if (s.owner === me) ui.banner('PULL IT NOW!', 'Take it out of the oven for a perfect bake', '')
+      else hud.toast(`🔥 ${s.ownerName}'s pizza is done: pull it out before it burns!`)
+    } else if (s.state === 'unload') {
+      item.burnt = s.burnt
+      item.bakeScore = s.bakeScore
+    } else if (s.state === 'ready') {
+      fx.burst(front.x + O.x, front.y + 0.1, front.z + O.z, { n: 24, speed: [0.8, 2], up: 1.2, colors: ['#ffe27a', '#ffffff', '#ff9a3a'], size: [0.05, 0.1], life: [0.5, 0.9], gravity: -2, ring: true })
+      if (s.owner === me) sfx.perfect()
+      const near = Math.hypot(feet.x - ox, feet.z - oz) < 6.5
+      if (!(s.owner === me && near && !gunOut && takeSlot(i))) fly(item, slotShelf[i], { dur: 0.3, arc: 0.1 })
+    }
+  }
   function updateOven(dt, t, feet) {
-    oven.t += dt
-    const st = oven.state
-    const roarWant = st === 'bake' ? 1 : st === 'load' || st === 'unload' ? 0.6 : 0
+    if (share.update(dt)) resetOvenVis()
+    const sl = share.slots
+    layout(sl.length)
+    if (pendingTake && (pendingTake.t += dt) > 3) pendingTake = null
+    const me = share.me
+    let roarWant = 0
+    let peelI = -1
+    sl.forEach((s, i) => {
+      const v = vis[i] ?? (vis[i] = { tag: '', item: null, own: false, phase: 'idle', inFx: false })
+      if (s.state === 'idle') {
+        if (v.item && !(pendingTake && pendingTake.tag === v.tag)) releaseVis(v)
+        return
+      }
+      if (v.tag !== s.tag) {
+        if (v.item) releaseVis(v)
+        v.tag = s.tag
+        v.own = s.owner === me && mine.has(s.tag)
+        v.inFx = s.state !== 'load'
+        if (v.own) v.item = mine.get(s.tag)
+        else {
+          const baked = s.state === 'done' || s.state === 'unload' || s.state === 'ready'
+          v.item = makePizza(s, baked ? 'baked' : 'cheesed')
+          if (s.state === 'unload' || s.state === 'ready') finishLook(v.item, s.burnt, s.bakeScore)
+          place(v.item, s.state === 'load' ? peelAnchor : s.state === 'ready' ? slotShelf[i] : slotIn[i])
+        }
+        v.phase = s.state
+      }
+      const item = v.item
+      if (v.phase !== s.state) {
+        v.phase = s.state
+        onPhase(v, s, i, feet)
+      }
+      if (s.state === 'bake') roarWant = 1
+      else if ((s.state === 'load' || s.state === 'unload') && roarWant < 0.6) roarWant = 0.6
+      if ((s.state === 'load' || s.state === 'unload') && peelI < 0) peelI = i
+      if (!item || flying(item)) return
+      if (s.state === 'load') {
+        if (!v.inFx && s.t >= 0.45) {
+          v.inFx = true
+          sfx.ovenIn()
+          fx.burst(ox + O.x, 1.4, oz + O.z + 1.0, { n: 22, speed: [0.5, 2], up: 1.5, colors: ['#ff8a1a', '#ffd04a'], size: [0.08, 0.18], life: [0.3, 0.7], gravity: 1 })
+        }
+        if (s.t >= 1.05 && item.obj.parent !== slotIn[i]) place(item, slotIn[i])
+      } else if (s.state === 'bake') {
+        if (item.obj.parent !== slotIn[i]) place(item, slotIn[i])
+        const k = Math.min(1, s.t / s.bake)
+        item.bake(k)
+        if (Math.random() < k * 18 * dt) {
+          item.obj.getWorldPosition(wp)
+          const a = Math.random() * 6.28
+          const r = Math.random() * 0.33
+          fx.glow.emit({ pos: [wp.x + Math.cos(a) * r, wp.y + 0.06, wp.z + Math.sin(a) * r], vel: [0, 0.15, 0], life: 0.35, size: 0.05, grow: 1.5, color: '#fff1b0', alpha: 0.8 })
+        }
+        if (item.golden && Math.random() < dt * 10) {
+          item.obj.getWorldPosition(wp)
+          fx.glow.emit({ pos: [wp.x + fx.rnd(-0.4, 0.4), wp.y + 0.1, wp.z + fx.rnd(-0.4, 0.4)], vel: [0, 0.3, 0], life: 0.6, size: 0.1, color: '#ffe066', shape: fx.SPARK, twinkle: 12 })
+        }
+      } else if (s.state === 'done') {
+        if (item.obj.parent !== slotIn[i]) place(item, slotIn[i])
+        const Q = K.quality
+        if (s.t > Q.perfect) item.overbake(Math.min(1, (s.t - Q.perfect) / (Q.overdone - Q.perfect)))
+        if (s.t > Q.perfect && Math.random() < dt * (2 + s.t)) {
+          item.obj.getWorldPosition(wp)
+          fx.soft.emit({ pos: [wp.x + fx.rnd(-0.3, 0.3), wp.y + 0.1, wp.z + fx.rnd(-0.3, 0.3)], vel: [0, 0.6, 0.2], life: 1.6, size: 0.18, grow: 2.2, color: s.t > Q.overdone * 0.8 ? '#2a2a2a' : '#8a8a8a', alpha: 0.4 })
+        }
+      } else if (s.state === 'unload') {
+        if (s.t >= 0.5 && item.obj.parent !== peelAnchor) place(item, peelAnchor)
+      } else if (s.state === 'ready') {
+        if (item.obj.parent !== slotShelf[i] && !(pendingTake && pendingTake.tag === v.tag)) place(item, slotShelf[i])
+        if (Math.random() < dt * 4) {
+          item.obj.getWorldPosition(wp)
+          fx.soft.emit({ pos: [wp.x + fx.rnd(-0.3, 0.3), wp.y + 0.08, wp.z + fx.rnd(-0.3, 0.3)], vel: [0, 0.4, 0], life: 1.4, size: 0.12, grow: 2, color: '#ffffff', alpha: 0.3 })
+        }
+      }
+    })
+    // the one peel serves whichever slot is loading / unloading
+    const ps = peelI >= 0 ? sl[peelI] : null
+    const inside = peelI >= 0 ? slotInside[peelI] : null
+    if (!ps) peelTo(peelLean.p, peelLean.r.x, peelLean.r.y, Math.min(1, dt * 6))
+    else if (ps.state === 'load') {
+      if (ps.t < 0.45) peelTo(front, 0, 0, Math.min(1, dt * 10))
+      else if (ps.t < 1.05) peel.position.lerpVectors(front, inside, ease((ps.t - 0.45) / 0.6))
+      else peel.position.lerpVectors(inside, front, ease(Math.min(1, (ps.t - 1.05) / 0.5)))
+    } else if (ps.t < 0.5) {
+      peelTo(front, 0, 0, Math.min(1, dt * 12))
+      if (ps.t > 0.2) peel.position.lerpVectors(front, inside, ease((ps.t - 0.2) / 0.3))
+    } else peel.position.lerpVectors(inside, front, ease(Math.min(1, (ps.t - 0.5) / 0.6)))
+    // fire, embers, crackles, smoke out of the mouth
     oven.roar += (roarWant - oven.roar) * Math.min(1, dt * 3)
     ov.light.intensity = 3 + oven.roar * 14 + Math.sin(t * 23) * 0.6 + Math.sin(t * 37) * 0.5 + Math.random() * 0.4
     ov.embers.scale.y = 0.35 + Math.sin(t * 9) * 0.03 + oven.roar * 0.15
-    // flames + embers inside, crackles, smoke out of the mouth
     const flameRate = 5 + oven.roar * 40
     if (Math.random() < flameRate * dt) {
       fx.glow.emit({ pos: [ox + O.x + fx.rnd(-0.5, 0.5), 1.2, oz + O.z - 0.75 + fx.rnd(-0.15, 0.15)], vel: [fx.rnd(-0.1, 0.1), fx.rnd(0.6, 1.2), fx.rnd(0, 0.3)], life: fx.rnd(0.3, 0.7), size: fx.rnd(0.12, 0.28), color: Math.random() < 0.5 ? '#ff7a1a' : '#ffcc33', grow: -0.5, alpha: 0.9 })
     }
     if (Math.random() < (1 + oven.roar * 8) * dt) sfx.crackle()
     if (Math.random() < oven.roar * 6 * dt) fx.soft.emit({ pos: [ox + O.x + fx.rnd(-0.3, 0.3), 2.0, oz + O.z + 1.3], vel: [0, 0.5, 0.15], life: 1.6, size: 0.25, grow: 2, color: '#9a9a9a', alpha: 0.28, drag: 0.6 })
-    const item = oven.item
-    if (st === 'idle' || st === 'ready') {
-      peelTo(peelLean.p, peelLean.r.x, peelLean.r.y, Math.min(1, dt * 6))
-      if (st === 'ready' && item && Math.random() < dt * 4) {
-        item.obj.getWorldPosition(wp)
-        fx.soft.emit({ pos: [wp.x + fx.rnd(-0.3, 0.3), wp.y + 0.08, wp.z + fx.rnd(-0.3, 0.3)], vel: [0, 0.4, 0], life: 1.4, size: 0.12, grow: 2, color: '#ffffff', alpha: 0.3 })
+  }
+  // The most urgent slot: a done one (longest first), else the bake closest to done (yours first).
+  function ovenFocus() {
+    let best = -1
+    let score = -1
+    share.slots.forEach((s, i) => {
+      const sc = s.state === 'done' ? 10 + s.t : s.state === 'bake' ? Math.min(1, s.t / s.bake) + (s.owner === share.me ? 1 : 0) : -1
+      if (sc > score) {
+        score = sc
+        best = i
       }
-      return
-    }
-    if (st === 'load') {
-      // peel comes to the mouth, the pizza lands on it, then it slides in
-      if (oven.t < 0.45) peelTo(front, 0, 0, Math.min(1, dt * 10))
-      else if (oven.t < 1.05) {
-        if (oven.t - dt < 0.45) {
-          sfx.ovenIn()
-          fx.burst(ox + O.x, 1.4, oz + O.z + 1.0, { n: 22, speed: [0.5, 2], up: 1.5, colors: ['#ff8a1a', '#ffd04a'], size: [0.08, 0.18], life: [0.3, 0.7], gravity: 1 })
-        }
-        const k = ease((oven.t - 0.45) / 0.6)
-        peel.position.lerpVectors(front, inside, k)
-      } else if (oven.t < 1.55) {
-        if (item.obj.parent !== ovenIn) {
-          ovenIn.attach(item.obj)
-          item.obj.position.set(0, 0, 0)
-        }
-        const k = ease((oven.t - 1.05) / 0.5)
-        peel.position.lerpVectors(inside, front, k)
-      } else {
-        oven.state = 'bake'
-        oven.t = 0
-      }
-    } else if (st === 'bake') {
-      peelTo(peelLean.p, peelLean.r.x, peelLean.r.y, Math.min(1, dt * 5))
-      const k = Math.min(1, oven.t / bakeTime())
-      item.bake(k)
-      // bubbling cheese
-      if (Math.random() < k * 18 * dt) {
-        item.obj.getWorldPosition(wp)
-        const a = Math.random() * 6.28
-        const r = Math.random() * 0.33
-        fx.glow.emit({ pos: [wp.x + Math.cos(a) * r, wp.y + 0.06, wp.z + Math.sin(a) * r], vel: [0, 0.15, 0], life: 0.35, size: 0.05, grow: 1.5, color: '#fff1b0', alpha: 0.8 })
-      }
-      if (item.golden && Math.random() < dt * 10) {
-        item.obj.getWorldPosition(wp)
-        fx.glow.emit({ pos: [wp.x + fx.rnd(-0.4, 0.4), wp.y + 0.1, wp.z + fx.rnd(-0.4, 0.4)], vel: [0, 0.3, 0], life: 0.6, size: 0.1, color: '#ffe066', shape: fx.SPARK, twinkle: 12 })
-      }
-      if (k >= 1) {
-        // Ding: it is done. Pull it now (E at the oven) for a perfect bake; it over-bakes, then burns.
-        item.setStage('baked')
-        oven.state = 'done'
-        oven.t = 0
-        sfx.ding()
-        fx.burst(ox + O.x, 1.6, oz + O.z + 1.1, { n: 18, speed: [0.3, 1], up: 1.2, color: '#ffffff', layer: 'soft', size: [0.2, 0.4], life: [0.8, 1.4], gravity: 0.6, shape: fx.DOT })
-        ui.banner('PULL IT NOW!', 'Take it out of the oven for a perfect bake', '')
-      }
-    } else if (st === 'done') {
-      peelTo(peelLean.p, peelLean.r.x, peelLean.r.y, Math.min(1, dt * 5))
-      const Q = K.quality
-      if (oven.t > Q.perfect) item.overbake(Math.min(1, (oven.t - Q.perfect) / (Q.overdone - Q.perfect)))
-      if (oven.t > Q.perfect && Math.random() < dt * (2 + oven.t)) {
-        item.obj.getWorldPosition(wp)
-        fx.soft.emit({ pos: [wp.x + fx.rnd(-0.3, 0.3), wp.y + 0.1, wp.z + fx.rnd(-0.3, 0.3)], vel: [0, 0.6, 0.2], life: 1.6, size: 0.18, grow: 2.2, color: oven.t > Q.overdone * 0.8 ? '#2a2a2a' : '#8a8a8a', alpha: 0.4 })
-      }
-      if (oven.t > Q.overdone) pullOven(true) // burnt: the oven spits it out
-    } else if (st === 'unload') {
-      if (oven.t < 0.5) {
-        peelTo(front, 0, 0, Math.min(1, dt * 12))
-        if (oven.t > 0.2) peel.position.lerpVectors(front, inside, ease((oven.t - 0.2) / 0.3))
-      } else if (oven.t < 1.1) {
-        if (item.obj.parent !== peelAnchor) {
-          peelAnchor.attach(item.obj)
-          item.obj.position.set(0, 0, 0)
-          item.obj.quaternion.identity()
-        }
-        peel.position.lerpVectors(inside, front, ease((oven.t - 0.5) / 0.6))
-      } else {
-        oven.item = null
-        oven.state = 'idle'
-        const near = Math.hypot(feet.x - ox, feet.z - oz) < 6.5
-        fx.burst(front.x + O.x, front.y + 0.1, front.z + O.z, { n: 24, speed: [0.8, 2], up: 1.2, colors: ['#ffe27a', '#ffffff', '#ff9a3a'], size: [0.05, 0.1], life: [0.5, 0.9], gravity: -2, ring: true })
-        sfx.perfect()
-        if (!held && near && !gunOut) {
-          toHand(item, { dur: 0.5, arc: 0.5 })
-          ui.banner(item.golden ? 'Golden pizza!' : 'Pizza ready!', 'Sell it at the counter')
-        } else {
-          oven.item = item
-          oven.state = 'ready'
-          fly(item, ovenReady, { dur: 0.3, arc: 0.1 })
-        }
-      }
-    }
+    })
+    return best
   }
 
   // --- Selling ------------------------------------------------------------------------------------------------------
@@ -584,7 +859,7 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
   const tmpL = new Vector3()
   function sell(c) {
     const item = held
-    held = null
+    setHeld(null)
     if (c.anomaly) {
       // it was never a customer: it takes the pizza and gets you
       c.state = 'paying'
@@ -673,7 +948,18 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     if (shooting.dropBody()) return
     if (!held || flying(held) || prep.active || gunOut) return
     const item = held
-    held = null
+    setHeld(null)
+    dropItem(item)
+  }
+  // Throws an item out in front of you (Q, or a pizza that found no room in your hotbar).
+  function dropItem(item) {
+    cancelFlight(item)
+    item.obj.visible = true
+    if (!item.obj.parent) {
+      handAnchor().getWorldPosition(wp)
+      item.obj.position.copy(wp)
+      scene.add(item.obj)
+    }
     camera.getWorldDirection(fwd)
     fwd.y = 0
     fwd.normalize()
@@ -759,6 +1045,11 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
   function buy(id) {
     const up = K.upgrades.find((u) => u.id === id)
     if (!up || owns(id)) return false
+    if (up.needs && !owns(up.needs)) {
+      sfx.error()
+      hud.toast(`Buy the ${K.upgrades.find((u) => u.id === up.needs)?.name ?? 'first one'} first`)
+      return false
+    }
     if (S.cash < up.price) {
       sfx.error()
       hud.toast(`Need $${(up.price - S.cash).toLocaleString()} more`)
@@ -855,6 +1146,7 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
   // Next dough from the bag into empty hands (E with nothing to use, the bag button, or by itself
   // right after your hands were freed by the oven / a sale / the conveyor).
   let popSoon = -1
+  let afterSale = false // a sale freed your hands: the next pizza in your hotbar comes up first
   function popBag() {
     if (!S.bag || held || shooting.carrying || prep.active || gunOut || night.busy) return false
     const golden = S.bagGold > 0
@@ -992,7 +1284,7 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     const c = []
     const ni = nextBuild()
     if (ni >= 0 && BUILDS[ni].price) c.push(BUILDS[ni])
-    for (const u of K.upgrades) if (!owns(u.id) && !(u.flame && S.bossFreed)) c.push(u)
+    for (const u of K.upgrades) if (!owns(u.id) && !(u.flame && S.bossFreed) && !(u.needs && !owns(u.needs))) c.push(u)
     RECIPES.forEach((r, i) => {
       if (!recipeLock(r, i)) c.push(r)
     })
@@ -1048,6 +1340,7 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     const wins = progress.addWins(PROGRESS.rebirth.wins * P.rebirths)
     const keep = new Set(K.machines.map((mc) => mc.id))
     S.owned = S.owned.filter((id) => keep.has(id))
+    fitSlots() // the Pizza Racks are gone too
     S.cash = K.startCash + perks().start
     S.day = 1
     S.minutes = K.clock.start
@@ -1133,7 +1426,8 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
   function shopPanel() {
     const row = (u) => {
       const have = owns(u.id)
-      return `<div class="card"><div class="t" style="font-size:inherit">${u.name}</div><div class="kdesc">${u.desc}</div><span class="kcash">$${u.price.toLocaleString()}</span><button class="go hit" data-id="${u.id}" ${have || S.cash < u.price ? 'disabled' : ''}>${have ? 'Owned' : S.cash >= u.price ? 'Buy' : 'Need $'}</button></div>`
+      const lock = u.needs && !owns(u.needs) ? `After ${K.upgrades.find((x) => x.id === u.needs)?.name ?? ''}` : ''
+      return `<div class="card"><div class="t" style="font-size:inherit">${u.name}</div><div class="kdesc">${u.desc}</div><span class="kcash">$${u.price.toLocaleString()}</span><button class="go hit" data-id="${u.id}" ${have || lock || S.cash < u.price ? 'disabled' : ''}>${have ? 'Owned' : lock || (S.cash >= u.price ? 'Buy' : 'Need $')}</button></div>`
     }
     const recipeRow = (r, i) => {
       const lock = recipeLock(r, i)
@@ -1272,7 +1566,7 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     shooting.fire((o, d) => night.shoot(o, d))
   }
   ui.onGunSlot(() => setGunOut(!gunOut))
-  ui.onItemSlot(() => setGunOut(false))
+  ui.onItemSlot((i) => selectSlot(i))
   ui.onFire(fire)
   const tutAnomaly = () => customers.list.find((c) => c.tutorial && c.anomaly && (c.state === 'wait' || c.state === 'in'))
   function updateAnomalies() {
@@ -1406,9 +1700,6 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
   let digT = -1
   let digBall = -1
   let target = null
-  const isl = K.island
-  const top = isl.top
-  const prepAt = [K.prep, top + 0.25, isl.z]
   const tmpV = new Vector3()
   const candidates = []
 
@@ -1434,7 +1725,8 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       }
     }
     // conveyor: grab from the crate at the end, or put carried dough on the load spot
-    if (empty && conveyor.waiting > 0) {
+    // (a finished pizza from the crate may also go into a free hotbar slot)
+    if ((empty || (conveyor.topStage === 'baked' && canReceive() && !shooting.carrying)) && conveyor.waiting > 0) {
       conveyor.crateAt(tmpV)
       const st = conveyor.topStage
       cand({ kind: 'crate', name: 'Conveyor Crate', action: st === 'baked' ? 'Grab Pizza' : st === 'dough' ? 'Grab Dough' : 'Grab Base', at: [tmpV.x - O.x, tmpV.y, tmpV.z - O.z], reach: K.reach + 0.4, green: st === 'baked' })
@@ -1449,15 +1741,29 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     } else if (hand === 'dough' || hand === 'rolled' || hand === 'sauced') {
       cand({ kind: 'prep', name: 'Table', action: hand === 'dough' ? 'Roll Dough' : hand === 'rolled' ? 'Add Sauce' : 'Add Cheese', at: prepAt })
     }
-    // oven
+    // oven (shared): pulling a done pizza out comes first, whoever's it is
     const ovenAt = [ox, 1.9, oz + 1.6]
-    if (oven.state === 'idle' && hand === 'cheesed') cand({ kind: 'bake', name: 'Oven', action: 'Bake Pizza', at: ovenAt })
-    else if (oven.state === 'done') cand({ kind: 'pull', name: 'Oven', action: oven.t <= K.quality.perfect ? 'PULL NOW! (perfect)' : 'Pull it! (over-baking)', at: ovenAt, green: oven.t <= K.quality.perfect, reach: 4.5 })
-    else if (oven.state === 'ready' && empty) cand({ kind: 'takeout', name: 'Oven', action: 'Take Pizza', at: ovenAt })
-    else if (oven.state !== 'idle' && oven.state !== 'ready') cand({ kind: 'none', name: 'Oven', action: oven.state === 'bake' ? `Baking ${Math.round((oven.t / bakeTime()) * 100)}%` : 'Working...', at: ovenAt })
-    else if (oven.state === 'idle' && hand && hand !== 'baked') cand({ kind: 'none', name: 'Oven', action: 'Add cheese first!', at: ovenAt })
-    // customers
-    if (hand === 'baked') {
+    const sl = share.slots
+    const me = share.me
+    const whose = (s) => (s.owner === me ? '' : `${s.ownerName}'s `)
+    const fi = ovenFocus()
+    const fs = fi >= 0 ? sl[fi] : null
+    const free = share.freeSlot()
+    const readyI = sl.findIndex((s, i) => share.canTake(i, ownerHere))
+    const heldReady = sl.findIndex((s, i) => s.state === 'ready' && !share.canTake(i, ownerHere))
+    if (fs && fs.state === 'done') {
+      const ok = fs.t <= K.quality.perfect
+      cand({ kind: 'pull', slot: fi, name: 'Oven', action: ok ? `PULL ${whose(fs)}pizza NOW! (perfect)` : `Pull ${whose(fs)}pizza! (over-baking)`, at: ovenAt, green: ok, reach: 4.5 })
+    } else if (hand === 'cheesed' && free >= 0) cand({ kind: 'bake', name: 'Oven', action: 'Bake Pizza', at: ovenAt })
+    else if (readyI >= 0 && canReceive() && !shooting.carrying && !pendingTake) cand({ kind: 'takeout', slot: readyI, name: 'Oven', action: `Take ${whose(sl[readyI])}Pizza`, at: ovenAt, green: true })
+    else if (hand === 'cheesed') cand({ kind: 'none', name: 'Oven', action: 'Oven full! Wait a moment', at: ovenAt })
+    else if (fs && fs.state === 'bake') cand({ kind: 'none', name: 'Oven', action: `Baking ${whose(fs)}pizza ${Math.round(Math.min(1, fs.t / fs.bake) * 100)}%`, at: ovenAt })
+    else if (heldReady >= 0) cand({ kind: 'none', name: 'Oven', action: `${sl[heldReady].ownerName}'s pizza (${Math.ceil(sl[heldReady].reserve)}s)`, at: ovenAt })
+    else if (sl.some((s) => s.state === 'load' || s.state === 'unload')) cand({ kind: 'none', name: 'Oven', action: 'Working...', at: ovenAt })
+    else if (hand && hand !== 'baked') cand({ kind: 'none', name: 'Oven', action: 'Add cheese first!', at: ovenAt })
+    else if (readyI >= 0 && !canReceive()) cand({ kind: 'none', name: 'Oven', action: 'Hotbar full!', at: ovenAt })
+    // customers: any finished pizza in your hotbar can be sold
+    if (bakedSlots().length && !shooting.carrying) {
       const c = customers.nearest(feetL.x, feetL.z, K.reach + 0.6)
       if (c && c.tutorial) cand({ kind: 'none', name: c.name, action: 'Shoot it!', at: [c.x, 2.0, c.z], reach: K.reach + 0.6 })
       else if (c) cand({ kind: 'sell', c, name: c.name, action: 'Sell Pizza', at: [c.x, 2.0, c.z], green: true, reach: K.reach + 0.6 })
@@ -1513,6 +1819,7 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
         digBall = tg.i
       }
     } else if (tg.kind === 'crate') {
+      if (held && !(conveyor.topStage === 'baked' && canReceive())) return
       const got = conveyor.take()
       if (!got) return
       sfx.grab(got.item.golden)
@@ -1520,10 +1827,10 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
         S.dough = Math.max(0, S.dough - 1)
         dirty = true
       }
-      toHand(got.item, { dur: 0.38, arc: 0.35 })
+      if (!receive(got.item, { dur: 0.38, arc: 0.35 })) dropItem(got.item)
     } else if (tg.kind === 'load') {
       const item = held
-      held = null
+      setHeld(null)
       conveyor.reserveLoad()
       sfx.grab(false)
       fly(item, conveyor.loadAnchor, { dur: 0.35, arc: 0.4, onDone: () => conveyor.place(item) })
@@ -1531,22 +1838,24 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     } else if (tg.kind === 'prep') {
       if (tableItem) return startPrep()
       const item = held
-      held = null
+      setHeld(null)
       tableItem = item
       fly(item, prep.anchor, { dur: 0.3, arc: 0.25, onDone: startPrep })
       setStunned(true)
     } else if (tg.kind === 'bake') {
-      startBake()
-      popSoon = 0.7
+      if (startBake()) popSoon = 0.7
     }
-    else if (tg.kind === 'pull') pullOven()
-    else if (tg.kind === 'takeout') {
-      const item = oven.item
-      oven.item = null
-      oven.state = 'idle'
-      toHand(item, { dur: 0.4, arc: 0.4 })
-    } else if (tg.kind === 'sell') {
-      sell(tg.c)
+    else if (tg.kind === 'pull') share.pull(tg.slot)
+    else if (tg.kind === 'takeout') takeSlot(tg.slot)
+    else if (tg.kind === 'sell') {
+      // the pizza this customer ordered, if one of your slots has it; else the one in your hands
+      const c = tg.c
+      const pick = bakedSlots()
+      const want = c.order ? pick.find((i) => recipeIdOf(slots[i]) === c.order) : undefined
+      const j = want ?? (isBaked(held) ? sel : pick[0])
+      if (j == null || !selectSlot(j) || !isBaked(held) || flying(held)) return
+      sell(c)
+      afterSale = true
       popSoon = 0.9
     }
     else if (tg.kind === 'pickup') pickUp(tg.d)
@@ -1600,10 +1909,16 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       const [i, text, icon] = OBJ[prep.step] ?? OBJ.roll
       return { i, text, icon, target: null }
     }
-    const tableT = { at: [K.prep, top + 0.1, isl.z], floor: [K.prep, isl.z + isl.depth / 2 + 1.1] }
+    const tableT = { at: [prepX, top + 0.1, isl.z], floor: [prepX, isl.z + isl.depth / 2 + 1.1] }
     const ovenT = { at: [ox, 2.0, oz + 1.5], floor: [ox, oz + 2.9] }
     const hand = held?.stage
-    if (oven.state === 'done') return { i: 4, text: oven.t <= K.quality.perfect ? 'PULL your pizza out NOW!' : 'Hurry, it is burning!', icon: 'oven', target: ovenT }
+    const sl = share.slots
+    const fi = ovenFocus()
+    const fs = fi >= 0 ? sl[fi] : null
+    if (fs && fs.state === 'done') {
+      const mineDone = fs.owner === share.me
+      return { i: 4, text: mineDone ? (fs.t <= K.quality.perfect ? 'PULL your pizza out NOW!' : 'Hurry, it is burning!') : `Pull ${fs.ownerName}'s pizza out before it burns!`, icon: 'oven', target: ovenT }
+    }
     if (S.tut === 'buy' && !hand && !tableItem) {
       const n = nextBuild()
       const pad = n >= 0 ? room.pads[n] : null
@@ -1616,12 +1931,12 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     if (hand === 'dough') return { i: 1, text: 'Take it to the table!', icon: 'dough', target: tableT }
     if (hand === 'rolled') return { i: 2, text: 'Back to the table: sauce!', icon: 'sauce', target: tableT }
     if (hand === 'sauced') return { i: 3, text: 'Back to the table: cheese!', icon: 'cheese', target: tableT }
-    if (hand === 'cheesed') return { i: 4, text: 'Bake it in the oven!', icon: 'oven', target: oven.state === 'idle' ? ovenT : null }
-    if (hand === 'baked') {
+    if (hand === 'cheesed') return { i: 4, text: share.freeSlot() >= 0 ? 'Bake it in the oven!' : 'Oven full: wait for a spot!', icon: 'oven', target: ovenT }
+    if (hand === 'baked' || (!hand && bakedSlots().length)) {
       const c = customers.nearest(K.counter.sell[0], 7.6, 30)
       return { i: 5, text: c ? 'Sell it to a customer!' : 'Wait for a customer...', icon: 'pizza', target: { at: c ? [c.x, 2.4, c.z] : [K.counter.sell[0], 1.6, K.counter.z], floor: [c ? c.x : K.counter.sell[0], 4.6] } }
     }
-    if (oven.state === 'ready') return { i: 4, text: 'Take your pizza out!', icon: 'oven', target: ovenT }
+    if (sl.some((s, i) => s.owner === share.me && share.canTake(i, ownerHere))) return { i: 4, text: 'Take your pizza out!', icon: 'oven', target: ovenT }
     if (tableItem) return { i: Math.max(1, STAGES.indexOf(tableItem.stage) + 1), text: 'Finish your pizza!', icon: 'pin', target: tableT }
     if (conveyor.waiting > 0) {
       const st = conveyor.topStage
@@ -1633,7 +1948,7 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       return { i: 0, text: 'Free The Boss: melt the dough on the cold room door!', icon: 'oven', target: { at: [cd.x, 1.6, cd.z + 0.3], floor: [cd.x, cd.z + 1.6] } }
     }
     if (!hand && S.bag > 0 && !tableItem) return { i: 0, text: COARSE_POINTER ? 'Tap your dough bag for the next dough!' : 'Press E for dough from your bag!', icon: 'dough', target: tableT }
-    return { i: 0, text: oven.state !== 'idle' ? 'Baking! Grab more dough!' : 'Grab dough from the pile!', icon: 'dough', target: { at: [pile.frontCentre.x, 1.0, pile.frontCentre.z], floor: pileFloor } }
+    return { i: 0, text: sl.some((s) => s.owner === share.me && s.state !== 'idle') ? 'Baking! Grab more dough!' : 'Grab dough from the pile!', icon: 'dough', target: { at: [pile.frontCentre.x, 1.0, pile.frontCentre.z], floor: pileFloor } }
   }
 
   // --- Per-frame -------------------------------------------------------------------------------------------------------
@@ -1663,11 +1978,13 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       return gunOut
     },
     setGunOut,
+    // hotbar slot i (0-based; keys 2-5)
+    selectSlot,
     toggleGun() {
       setGunOut(!gunOut)
     },
     // dev: the economy internals (price of a pizza, paying out, today's goal, rebirth)
-    dev: import.meta.env.DEV ? { priceOf, earn, goalOf, recipe, rebirth, mult, bonusMult, starsOf, oven, pullOven, PizzaItem, customers, daySummary, setPlayTime: (s) => (playTime = s), get held() { return held }, serve: (c, item) => { held = item; root.add(item.obj); sell(c) } } : null,
+    dev: import.meta.env.DEV ? { priceOf, earn, goalOf, recipe, rebirth, mult, bonusMult, starsOf, oven, pullOven: (i = ovenFocus()) => share.pull(i), slots, selectSlot, PizzaItem, customers, daySummary, setPlayTime: (s) => (playTime = s), get held() { return held }, serve: (c, item) => { setHeld(item); root.add(item.obj); sell(c) } } : null,
     // dev: unlock the shotgun
     giveGun() {
       S.gun = true
@@ -1774,13 +2091,20 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       ui.setDough(S.dough)
       ui.setBag(S.bag ?? 0, S.bagGold ?? 0)
       updateSucks(dt)
-      if (popSoon >= 0 && (popSoon -= dt) < 0) popBag()
+      if (popSoon >= 0 && (popSoon -= dt) < 0) {
+        const next = afterSale && !held ? bakedSlots()[0] : undefined
+        afterSale = false
+        if (next == null || !selectSlot(next)) popBag()
+      }
       ui.setCash(S.cash)
       const cm = K.cashMult
       const mNow = mult()
       ui.setMult(mNow, mNow >= cm.max ? 1 : (playTime % cm.every) / cm.every, mNow >= cm.max ? 0 : cm.every - (playTime % cm.every), mNow + cm.step)
       ui.setStreak(streak > 0 ? streakMult() : 0)
-      ui.setHeld(held ? (held.stage === 'dough' ? (held.golden ? 'golden' : 'dough') : held.stage === 'baked' ? 'pizza' : 'raw') : null)
+      const n = slotCount()
+      ui.setSlots(slots.slice(0, n).map(iconOf), gunOut ? -1 : sel, bakedSlots().length)
+      syncSeat()
+      syncTables()
 
       // world systems
       pile.update(dt)
@@ -1850,11 +2174,13 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       pile.highlight(target?.kind === 'pile' ? target.i : -1)
       // oven progress ring
       // (after the ding it counts down to burnt: green while perfect, red after)
-      if (oven.state === 'bake' || oven.state === 'done') {
+      const rf = ovenFocus()
+      const rs = rf >= 0 ? share.slots[rf] : null
+      if (rs) {
         tmpV.set(ox + O.x, 2.6, oz + O.z + 1.1).project(camera)
-        const done = oven.state === 'done'
-        const k = done ? 1 - oven.t / K.quality.overdone : oven.t / bakeTime()
-        if (tmpV.z < 1) ui.setOvenRing((tmpV.x * 0.5 + 0.5) * window.innerWidth, (-tmpV.y * 0.5 + 0.5) * window.innerHeight, k, done ? (oven.t <= K.quality.perfect ? 'perfect' : 'burning') : '')
+        const done = rs.state === 'done'
+        const k = done ? 1 - rs.t / K.quality.overdone : rs.t / rs.bake
+        if (tmpV.z < 1) ui.setOvenRing((tmpV.x * 0.5 + 0.5) * window.innerWidth, (-tmpV.y * 0.5 + 0.5) * window.innerHeight, k, done ? (rs.t <= K.quality.perfect ? 'perfect' : 'burning') : '')
         else ui.setOvenRing(0, 0, null)
       } else ui.setOvenRing(0, 0, null)
 

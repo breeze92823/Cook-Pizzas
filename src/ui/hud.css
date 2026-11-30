@@ -247,7 +247,7 @@
 #hud .toast.on { opacity: 1; transform: translate(-50%, 0); }
 
 /* ---- panels (shop / classes / streak / stats) ---- */
-#hud .veil { position: absolute; inset: 0; background: rgba(5, 8, 22, 0.55); display: none; place-items: center; pointer-events: auto; }
+#hud .veil { position: absolute; inset: 0; z-index: 30; background: rgba(5, 8, 22, 0.55); display: none; place-items: center; pointer-events: auto; }
 #hud .veil.on { display: grid; animation: fade 0.15s ease-out; }
 #hud .panel {
   width: min(92vw, calc(var(--u) * 48));
@@ -294,6 +294,31 @@
   font: inherit; font-size: calc(var(--u) * 1.8); color: #fff;
   -webkit-text-stroke: calc(var(--u) * 0.22) #5a1010; paint-order: stroke fill; cursor: pointer;
 }
+/* Daily Rewards: all 7 days fit on one screen (no scrolling): 4 columns, Day 7 spans two. */
+#hud .panel.daily { width: min(94vw, calc(var(--u) * 74)); max-height: 94dvh; padding: calc(var(--u) * 1.4) calc(var(--u) * 1.6); }
+#hud .panel.daily h2 { margin-bottom: calc(var(--u) * 0.9); }
+#hud .panel.daily .sub { margin-bottom: calc(var(--u) * 1); }
+#hud .dgrid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: calc(var(--u) * 0.9); }
+#hud .dgrid .card { padding: calc(var(--u) * 0.7) calc(var(--u) * 0.5); gap: calc(var(--u) * 0.25); justify-content: center; }
+#hud .dgrid .card .em { font-size: calc(var(--u) * 3.4); }
+#hud .dgrid .card .kdesc { font-size: calc(var(--u) * 1.35); line-height: 1.2; }
+#hud .dgrid .card.big { grid-column: span 2; background: linear-gradient(#5a4a9a, #2e2766); }
+#hud .dgrid .card.big .em { font-size: calc(var(--u) * 4.2); }
+#hud .dgrid .card.got { opacity: 0.6; }
+#hud .dgrid .card.sel { outline-width: calc(var(--u) * 0.35); box-shadow: 0 0 calc(var(--u) * 1.6) rgba(125, 255, 98, 0.55); opacity: 1; }
+#hud .panel.daily .next { margin: calc(var(--u) * 1) 0 0; }
+#hud .dbtns { display: flex; justify-content: center; flex-wrap: wrap; gap: calc(var(--u) * 1.2); margin-top: calc(var(--u) * 1.2); }
+#hud .dbtns .close { margin: 0; }
+#hud .dbtns .claim { animation: pulse 1.2s ease-in-out infinite; }
+/* narrow portrait phones: 2 columns, Day 7 full width */
+@media (max-width: 520px) and (orientation: portrait) {
+  #hud .dgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  #hud .dgrid .card { flex-direction: row; justify-content: flex-start; text-align: left; gap: 8px; padding: 6px 8px; font-size: 14px; }
+  #hud .dgrid .card .em { font-size: 26px; order: -1; }
+  #hud .dgrid .card .kdesc { font-size: 12px; }
+  #hud .dgrid .card .t { min-width: 3.2em; }
+}
+
 #hud .wins { display: inline-flex; align-items: center; gap: calc(var(--u) * 0.4); }
 #hud .wins svg { width: calc(var(--u) * 1.8); height: calc(var(--u) * 1.8); }
 

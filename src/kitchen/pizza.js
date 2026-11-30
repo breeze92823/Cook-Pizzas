@@ -186,6 +186,27 @@ export class PizzaItem {
     if (i >= 4) this.bake(1)
   }
 
+  // A finished-looking pizza at `stage` without the hand work (a teammate's pizza on their prep
+  // spot, or one taken out of the shared oven that this client never saw being made).
+  dressAs(stage) {
+    const i = ['dough', 'rolled', 'sauced', 'cheesed', 'baked'].indexOf(stage)
+    if (i >= 2) {
+      for (const k of [0.4, 0.7, 1]) this.fillSauce(k)
+      this.saucePainted = true
+      this.flushSauce()
+    }
+    if (i >= 3 && !this.shreds.count) {
+      for (let n = 0; n < 420; n++) {
+        const a = Math.random() * Math.PI * 2
+        const r = Math.sqrt(Math.random()) * SAUCE_R * 0.95
+        this.dropShred(Math.cos(a) * r, BED_Y + 0.02, Math.sin(a) * r, 0, 0, 0)
+      }
+      this.updateShreds(1)
+    }
+    this.setStage(stage)
+    return this
+  }
+
   // --- Rolling: the deformable sheet -----------------------------------------------------------------
   startRoll() {
     if (this.sheet) return this.sheet

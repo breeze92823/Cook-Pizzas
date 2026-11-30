@@ -1,9 +1,14 @@
 // The connection to the game server (../Cook-Pizzas-backend). Two kinds of room:
 // - `lobby` (NET.lobbyRoom, up to NET.lobbyMax players): the shared night street + the team pads.
 // - `kitchen` (NET.kitchenRoom): one private room per team (1..NET.teamMax seats). When a pad
-//   starts, the lobby sends each member { roomId, ticket }; joinKitchen() joins it by id through
-//   the SAME Client (same matchmaker endpoint, so the same server) and then leaves the lobby.
-//   backToLobby() leaves the kitchen and matchmakes into a lobby again.
+//   starts, the lobby sends each member `start` { team, ticket, host }. The host's openKitchen()
+//   creates the room (on Bloxity through a freshly resolved endpoint: a room the server made itself
+//   has no matchmaker relay, so nobody could reach it) and tells the lobby where it is
+//   ("<relayRoomId>~<roomId>"); the lobby relays that as `kitchen` { where } and the others'
+//   joinKitchenAt() join it by id through its relay. Then each leaves the lobby.
+//   If that fails, goOffline() leaves the lobby too: a chef cooking offline must not stay in the
+//   lobby room, or everyone else cooking "offline" there would show up in their kitchen.
+//   backToLobby() leaves the kitchen (or the offline run) and matchmakes into a lobby again.
 // Never throws and never blocks the game: with no server (SDK blocked, matchmaker down, plain local
 // dev) the game stays single-player and the lobby pads run locally.
 //
@@ -137,20 +142,73 @@ export function createNet({ joinOptions, onStatus } = {}) {
 
   return {
     connect,
-    // The team's private kitchen (from the lobby's `start`). True once in it; false leaves you
-    // where you were (the caller cooks offline).
-    async joinKitchen(roomId, ticket) {
-      if (!client || !roomId) return false
+    // Team host (the lobby's `start` with host: true): create the team's kitchen with every
+    // member's ticket and tell the lobby where it is. True once in it; false = cook offline
+    // (call goOffline()).
+    async openKitchen({ team, size, tickets, ticket }) {
+      if (!room || kind !== 'lobby') return false
       try {
-        const r = await client.joinById(roomId, { ...joinOptions(), ticket })
+        let c = client
+        let relay = ''
+        if (!NET.devServerUrl) {
+          // No userId: the matchmaker would hand back this player's lobby seat instead of a fresh one.
+          const r = await bloxity.resolveServerEndpoint()
+          c = new Client(r.endpoint)
+          relay = r.relayRoomId || ''
+        }
+        const r = await c.create(NET.kitchenRoom, { ...joinOptions(), size, tickets, ticket, private: true })
+        if (!room || kind !== 'lobby') {
+          leaveRoom(r)
+          return false
+        }
+        room.send('kitchenOpen', { team, where: relay ? `${relay}~${r.roomId}` : r.roomId })
         const lobby = room
-        adopt(r, client, 'kitchen')
+        adopt(r, c, 'kitchen')
+        leaveRoom(lobby)
+        return true
+      } catch (err) {
+        console.warn('[net] could not open the team kitchen', err?.message || err)
+        try {
+          room?.send('kitchenFailed', { team })
+        } catch {
+          // Gone meanwhile.
+        }
+        return false
+      }
+    },
+    // Team member: join the kitchen the host opened (`kitchen` { where }). True once in it.
+    async joinKitchenAt(where, ticket) {
+      if (!room || kind !== 'lobby' || !where) return false
+      try {
+        let c = client
+        let roomId = where
+        if (!NET.devServerUrl) {
+          const loc = await bloxity.locateRoom(where)
+          if (!loc) throw new Error('kitchen not found')
+          c = new Client(loc.endpoint)
+          roomId = loc.roomId
+        }
+        const r = await c.joinById(roomId, { ...joinOptions(), ticket })
+        const lobby = room
+        adopt(r, c, 'kitchen')
         leaveRoom(lobby)
         return true
       } catch (err) {
         console.warn('[net] could not join the team kitchen', err?.message || err)
         return false
       }
+    },
+    // Cooking offline (no kitchen room): leave the lobby so nobody else is drawn in this kitchen.
+    // backToLobby() matchmakes again.
+    goOffline() {
+      if (!room) return
+      const r = room
+      room = null
+      kind = ''
+      version++
+      leaveRoom(r)
+      bloxity.updateRoom('')
+      status('offline', 'kitchen')
     },
     // Out of the kitchen: leave it and matchmake into a lobby again.
     backToLobby() {

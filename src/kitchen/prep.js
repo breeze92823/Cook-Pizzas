@@ -405,6 +405,10 @@ export function createPrep({ root, room, camera, canvas, fx, onStep, onDone, spe
       step = null
       return p
     },
+    // Your prep spot on the island (x, root-local): one per seat in a team kitchen.
+    setSpot(x) {
+      anchor.position.x = x
+    },
     // Detach the pizza from the table (it was picked up).
     clear() {
       pizza = null

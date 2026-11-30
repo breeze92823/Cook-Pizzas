@@ -1,0 +1,162 @@
+/* Mobile layout (touch.js imports it). Applies only while the touch controls are on screen
+   (body.touch-ui), so desktop is untouched and a hybrid device gets whichever it is using.
+   The controls' sizes are body vars from touch.css:
+     --tc-bottom      height the right thumb cluster (JUMP / USE / RUN / CAM) takes at the bottom
+     --tc-w           its width
+     --tc-joy-bottom  height the joystick's resting spot takes at the bottom-left
+   Rule of thumb: nothing on the HUD sits under the joystick or the thumb cluster, and the
+   middle of the screen stays clear for the game. */
+
+body.touch-ui {
+  --m-l: calc(env(safe-area-inset-left, 0px) + var(--tc-pad));
+  --m-r: calc(env(safe-area-inset-right, 0px) + var(--tc-pad));
+  --m-t: calc(env(safe-area-inset-top, 0px) + var(--tc-pad));
+  --m-b: calc(env(safe-area-inset-bottom, 0px) + var(--tc-pad));
+  /* under the day/respawn buttons in the top-right corner */
+  --m-right-top: calc(var(--m-t) + 44px + 8px);
+}
+
+/* an open panel (shop, rewards, book...) owns the screen: the thumb controls step aside */
+body.touch-ui:has(#hud .veil.on) .touch-root { display: none; }
+
+/* key hints mean nothing on a phone; the USE button replaces the floating prompt's E key */
+body.touch-ui #hud .keyhint,
+body.touch-ui #hud .k-key,
+body.touch-ui #hud .prompt .key { display: none; }
+body.touch-ui #hud .hi5 .t { display: none; }
+/* the shotgun fires from the USE button (it turns into FIRE) */
+body.touch-ui #hud .k-fire,
+body.touch-ui.gun-out #hud .k-fire { display: none; }
+/* no hover on touch: nothing should wait for it */
+body.touch-ui #hud .btn, body.touch-ui #hud .mini, body.touch-ui #hud .play { min-height: 44px; }
+
+/* ---- every touch screen: bottom row stays clear of the controls ---- */
+body.touch-ui #hud .hi5 {
+  left: auto;
+  transform: none;
+  right: calc(var(--m-r) + var(--tc-w) - 44px);
+  bottom: calc(var(--tc-bottom) + 8px);
+  width: 44px;
+  padding: 0;
+  justify-content: center;
+}
+body.touch-ui #hud .k-drop {
+  right: var(--m-r);
+  bottom: calc(var(--tc-bottom) + 8px);
+  padding: 0 calc(var(--u) * 1.6);
+  height: 44px;
+}
+/* drop and high five share the row above the cluster: high five steps left when Drop shows */
+body.touch-ui.in-kitchen #hud .hi5 { right: calc(var(--m-r) + var(--tc-w) + 8px - 44px); }
+body.touch-ui #hud .k-bar { bottom: var(--m-b); }
+body.touch-ui #hud .k-cash { left: var(--m-l); bottom: calc(var(--tc-joy-bottom) + 4px); }
+body.touch-ui #hud .k-hint { bottom: calc(var(--m-b) + 52px); }
+body.touch-ui #hud .k-exit { bottom: var(--m-b); min-width: 96px; height: 44px; }
+/* banners wrap instead of running off a narrow screen */
+body.touch-ui #hud .k-banner { width: min(92vw, 720px); text-align: center; }
+body.touch-ui #hud .k-b2 { white-space: normal; }
+body.touch-ui #hud .toast { bottom: calc(var(--m-b) + var(--u) * 8); max-width: calc(100vw - 2 * var(--tc-w)); white-space: normal; }
+
+/* ---- phones held sideways (short screens): compact, everything hugs the edges ---- */
+@media (orientation: landscape) and (max-height: 600px) {
+  /* lobby: wins + role top-left, the weekly offer beside them, buttons in a 2x2 grid top-right */
+  body.touch-ui #hud .limited {
+    left: calc(var(--m-l) + var(--u) * 21);
+    top: calc(var(--top) - var(--u) * 2.2);
+    transform: scale(0.8);
+    transform-origin: left top;
+  }
+  body.touch-ui #hud .limited:active { transform: scale(0.78); }
+  body.touch-ui #hud .stack {
+    top: var(--m-right-top);
+    right: var(--m-r);
+    display: grid;
+    grid-template-columns: auto auto;
+    gap: 8px;
+  }
+  body.touch-ui #hud .btn { width: 100%; min-width: calc(var(--u) * 15.3); height: 44px; }
+  body.touch-ui #hud .stack .shop { grid-column: 2; grid-row: 1; }
+  body.touch-ui #hud .stack .classes { grid-column: 1; grid-row: 1; }
+  body.touch-ui #hud .stack .streak { grid-column: 1; grid-row: 2; }
+  body.touch-ui #hud .stack .row2 { grid-column: 2; grid-row: 2; }
+  body.touch-ui.in-kitchen #hud .stack .row2 { display: none; }
+  body.touch-ui.in-kitchen #hud .stack .shop { grid-column: 1; }
+  body.touch-ui #hud .play {
+    bottom: var(--m-b);
+    height: max(calc(var(--u) * 5.4), 48px);
+    width: max(calc(var(--u) * 17), 150px);
+  }
+  body.touch-ui #hud .toast { bottom: calc(var(--m-b) + 60px); }
+  /* lobby: the 2x2 grid fills the right side, so high five sits beside USE */
+  body.touch-ui:not(.in-kitchen) #hud .hi5 {
+    right: calc(var(--m-r) + var(--tc-w) + var(--tc-gap));
+    bottom: calc(var(--m-b) + (var(--tc-jump) - 44px) / 2);
+  }
+
+  /* kitchen: clock + goal + dough top-left, $ beside the clock, task bar top-centre,
+     LOBBY + SHOP top-right, hotbar with recipe (left) and bag (right) bottom-centre */
+  body.touch-ui #hud .k-task {
+    top: calc(env(safe-area-inset-top, 0px) + 4px);
+    transform: translateX(-50%) scale(0.78);
+    transform-origin: center top;
+    max-width: none;
+  }
+  body.touch-ui #hud .k-tasktext { white-space: nowrap; max-width: none; font-size: calc(var(--u) * 1.85); }
+  body.touch-ui #hud .k-alert { top: calc(var(--top) - var(--u) * 1); }
+  body.touch-ui #hud .k-a1 { font-size: min(calc(var(--u) * 5), 7vw); }
+  body.touch-ui #hud .k-a2 { font-size: calc(var(--u) * 2.2); }
+  body.touch-ui #hud .k-notify { top: calc(var(--top) + var(--u) * 13); }
+  body.touch-ui #hud .k-banner { top: 30%; }
+  body.touch-ui #hud .k-clock { left: var(--m-l); }
+  body.touch-ui #hud .k-goal { left: var(--m-l); align-items: flex-start; }
+  body.touch-ui #hud .k-dough {
+    left: var(--m-l);
+    right: auto;
+    top: calc(var(--top) + var(--u) * 12.6);
+    transform: scale(0.85);
+    transform-origin: left top;
+  }
+  body.touch-ui #hud .k-cash {
+    left: calc(var(--m-l) + var(--u) * 25);
+    top: calc(var(--top) - var(--u) * 0.6);
+    bottom: auto;
+    transform: scale(0.85);
+    transform-origin: left top;
+  }
+  body.touch-ui #hud .k-lobby {
+    top: var(--m-right-top);
+    right: calc(var(--m-r) + var(--u) * 15.3 + 8px);
+    height: 44px;
+  }
+  body.touch-ui #hud .k-recipe {
+    left: auto;
+    right: calc(50% + 60px);
+    top: auto;
+    bottom: var(--m-b);
+  }
+  body.touch-ui #hud .k-bag {
+    left: calc(50% + 60px);
+    right: auto;
+    top: auto;
+    bottom: var(--m-b);
+    transform: none;
+  }
+  body.touch-ui.prep-mode #hud .k-task { top: calc(env(safe-area-inset-top, 0px) + 4px); left: auto; right: calc(var(--m-r) + 100px); transform: scale(0.72); transform-origin: right top; }
+  body.touch-ui.prep-mode #hud .stack { top: var(--m-right-top); }
+  body.touch-ui.prep-mode #hud .k-cash { display: none; }
+}
+
+/* ---- phones held upright: stacks top-left / top-right, big actions above the controls ---- */
+@media (orientation: portrait) {
+  body.touch-ui #hud .stack { top: var(--m-right-top); right: var(--m-r); gap: 8px; }
+  body.touch-ui #hud .btn { width: max(calc(var(--u) * 15.3), 124px); }
+  body.touch-ui #hud .play { bottom: calc(var(--tc-bottom) + 12px); }
+  body.touch-ui #hud .hi5 { bottom: calc(var(--tc-bottom) + 60px); }
+  body.touch-ui #hud .k-drop { bottom: calc(var(--tc-bottom) + 8px); }
+  body.touch-ui #hud .k-bar { bottom: calc(var(--tc-bottom) + 8px); }
+  body.touch-ui #hud .toast { bottom: calc(var(--tc-bottom) + 76px); max-width: 92vw; }
+  /* 3+ hotbar item slots (Pizza Racks) are wider than the gap between $ and Drop: up a row */
+  body.touch-ui.hb-many #hud .k-bar { bottom: calc(var(--tc-bottom) + 120px); }
+  body.touch-ui.hb-many #hud .toast { bottom: calc(var(--tc-bottom) + 180px); }
+  body.touch-ui #hud .k-lobby { right: var(--m-r); top: calc(var(--m-right-top) + 52px); }
+}

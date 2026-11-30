@@ -267,13 +267,16 @@ export function createHud({ onPlay, onRole, onCosm, onClasses } = {}) {
     const done = (d) => d < s.day || (d === s.day && !s.can)
     const next = (new Date().setHours(24, 0, 0, 0) - Date.now()) / 1000
     show(
-      `<h2 class="t">DAILY REWARDS</h2><p class="sub">${s.lost ? 'You missed a day, so your streak started again. ' : ''}Come back every day: miss one and it starts at Day 1!</p><div class="grid">${PROGRESS.streak
+      `<h2 class="t">DAILY REWARDS</h2><p class="sub">${s.lost ? 'You missed a day, so your streak started again. ' : ''}Come back every day: miss one and it starts at Day 1!</p><div class="grid dgrid">${PROGRESS.streak
         .map((r, i) => {
           const d = i + 1
-          return `<div class="card ${d === s.day ? 'sel' : ''}"><div class="t" style="font-size:inherit">Day ${d}</div><div class="em">${done(d) ? '✅' : d === PROGRESS.streak.length ? '🎁' : r.revives ? '💖' : '🪙'}</div>${kdesc(rewardText(r))}</div>`
+          const last = d === PROGRESS.streak.length
+          return `<div class="card ${d === s.day ? 'sel' : ''} ${done(d) ? 'got' : ''} ${last ? 'big' : ''}"><div class="t" style="font-size:inherit">Day ${d}</div><div class="em">${done(d) ? '✅' : last ? '🎁' : r.revives ? '💖' : '🪙'}</div>${kdesc(rewardText(r))}</div>`
         })
-        .join('')}</div>${s.can ? `<button class="close hit claim" id="hud-claim">Claim Day ${s.day}</button>` : `<p class="sub">Next reward in ${fmtDur(next)}</p>`}`,
+        .join('')}</div>${s.can ? '' : `<p class="sub next">Next reward in ${fmtDur(next)}</p>`}<div class="dbtns">${s.can ? `<button class="close hit claim" id="hud-claim">Claim Day ${s.day}</button>` : ''}</div>`,
       () => {
+        panel.classList.add('daily')
+        panel.querySelector('.dbtns').appendChild($('hud-close'))
         const claim = $('hud-claim')
         if (claim)
           claim.onclick = () => {

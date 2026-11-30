@@ -1,4 +1,18 @@
 /* Touch controls (touch.js). Hidden unless body.touch-ui. */
+/* Shared sizes (on body so the HUD in ui/mobile.css can keep clear of the controls). */
+body {
+  --tc-pad: clamp(10px, 2.6vmin, 22px);
+  --tc-gap: clamp(8px, 2vmin, 14px);
+  --tc-jump: clamp(64px, 18vmin, 96px);
+  --tc-use: clamp(56px, 15.5vmin, 84px);
+  --tc-side: clamp(46px, 12.5vmin, 64px);
+  --tc-joy: clamp(96px, 26vmin, 140px);
+  --tc-w: calc(var(--tc-jump) + var(--tc-gap) + var(--tc-use));
+  --tc-h: calc(var(--tc-jump) + var(--tc-gap) + var(--tc-side));
+  /* height the controls take at the bottom of the screen (safe area included) */
+  --tc-bottom: calc(env(safe-area-inset-bottom, 0px) + var(--tc-pad) + var(--tc-h));
+  --tc-joy-bottom: calc(env(safe-area-inset-bottom, 0px) + var(--tc-pad) + var(--tc-joy) + 16px);
+}
 .touch-root {
   display: none;
   position: fixed;
@@ -6,7 +20,7 @@
   z-index: 10;
   pointer-events: none;
   font-family: 'Fredoka', system-ui, sans-serif;
-  --pad: clamp(12px, 3vmin, 24px);
+  --pad: var(--tc-pad);
   --safe-l: env(safe-area-inset-left, 0px);
   --safe-r: env(safe-area-inset-right, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
@@ -41,7 +55,7 @@
 
 /* --- Floating joystick -------------------------------------------------------- */
 .joy-base {
-  --size: clamp(104px, 28vmin, 150px);
+  --size: var(--tc-joy);
   position: absolute;
   /* Resting spot (a hint); while held it is moved under the thumb. */
   left: calc(var(--safe-l) + var(--pad) + var(--size) / 2 + 8px);
@@ -117,15 +131,14 @@
   height: 44px;
 }
 
-/* Thumb arc in the bottom-right corner: jump biggest and closest to the thumb. */
+/* Thumb arc in the bottom-right corner: JUMP biggest in the corner, USE (the E key) beside it,
+   RUN above JUMP, CAM above USE. Sizes are body vars (below) so the HUD can stay clear of them. */
 .touch-cluster {
-  --jump: clamp(72px, 20vmin, 100px);
-  --side: clamp(52px, 14vmin, 70px);
   position: absolute;
-  right: calc(var(--safe-r) + var(--pad));
-  bottom: calc(var(--safe-b) + var(--pad));
-  width: calc(var(--jump) + var(--side) + 12px);
-  height: calc(var(--jump) + var(--side) + 12px);
+  right: calc(var(--safe-r) + var(--tc-pad));
+  bottom: calc(var(--safe-b) + var(--tc-pad));
+  width: var(--tc-w);
+  height: var(--tc-h);
 }
 .touch-cluster .touch-btn {
   position: absolute;
@@ -133,22 +146,58 @@
 .touch-btn.jump {
   right: 0;
   bottom: 0;
-  width: var(--jump);
-  height: var(--jump);
+  width: var(--tc-jump);
+  height: var(--tc-jump);
   font-size: clamp(14px, 3.8vmin, 18px);
 }
+.touch-btn.use {
+  right: calc(var(--tc-jump) + var(--tc-gap));
+  bottom: calc((var(--tc-jump) - var(--tc-use)) / 2);
+  width: var(--tc-use);
+  height: var(--tc-use);
+  max-width: none;
+  padding: 0 4px;
+  font-size: clamp(11px, 3vmin, 15px);
+  text-align: center;
+  overflow: hidden;
+}
+.touch-btn.use span {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* something to act on: glows yellow; shotgun out: red FIRE */
+.touch-btn.use.live {
+  background: rgba(255, 196, 64, 0.8);
+  border-color: #fff;
+  color: #3a2200;
+  text-shadow: none;
+  animation: tc-live 1.2s ease-in-out infinite;
+}
+.touch-btn.use.fire {
+  background: radial-gradient(circle at 40% 30%, #ff8a6a, #d8232e 70%);
+  border-color: #fff;
+  font-size: clamp(14px, 3.8vmin, 18px);
+}
+@keyframes tc-live {
+  50% {
+    box-shadow: 0 0 0 6px rgba(255, 210, 80, 0.35);
+  }
+}
 .touch-btn.sprint {
-  left: 0;
-  bottom: calc((var(--jump) - var(--side)) / 2);
-  width: var(--side);
-  height: var(--side);
+  right: calc((var(--tc-jump) - var(--tc-side)) / 2);
+  top: 0;
+  width: var(--tc-side);
+  height: var(--tc-side);
 }
 body.mode-locked .touch-btn.mode {
   display: none; /* the pizzeria is first person only */
 }
 .touch-btn.mode {
   top: 0;
-  right: calc((var(--jump) - var(--side)) / 2);
-  width: var(--side);
-  height: var(--side);
+  right: calc(var(--tc-jump) + var(--tc-gap) + (var(--tc-use) - var(--tc-side)) / 2);
+  width: var(--tc-side);
+  height: var(--tc-side);
 }

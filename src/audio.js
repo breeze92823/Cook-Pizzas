@@ -14,7 +14,14 @@ function make() {
     ctx = new (window.AudioContext || window.webkitAudioContext)()
     master = ctx.createGain()
     master.gain.value = muted ? 0 : 0.85
+    // Gentle limiter: the default compressor (-24 dB, 12:1, 30 dB knee) pumped hard on the night
+    // drone + stacked stings and sounded like crackling / corrupted audio.
     const comp = ctx.createDynamicsCompressor()
+    comp.threshold.value = -8
+    comp.knee.value = 6
+    comp.ratio.value = 4
+    comp.attack.value = 0.004
+    comp.release.value = 0.2
     master.connect(comp)
     comp.connect(ctx.destination)
     noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate)
@@ -47,7 +54,17 @@ export function setMuted(m) {
 }
 export const isMuted = () => muted
 
-const ok = () => ctx && ctx.state !== 'closed' && !muted
+// Voice cap: when many one-shots stack (night events, flickers, whispers) new ones are dropped
+// instead of piling into a smeared, clipping mess.
+const MAX_VOICES = 48
+let voices = 0
+const ok = () => ctx && ctx.state !== 'closed' && !muted && voices < MAX_VOICES
+function track(src) {
+  voices++
+  src.onended = () => {
+    voices = Math.max(0, voices - 1)
+  }
+}
 
 // A pitched voice with an attack/decay envelope and an optional pitch glide.
 function tone({ type = 'sine', f = 440, to = null, dur = 0.3, vol = 0.3, delay = 0, attack = 0.005, pan = 0, vibrato = 0 }) {
@@ -73,6 +90,7 @@ function tone({ type = 'sine', f = 440, to = null, dur = 0.3, vol = 0.3, delay =
   g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur)
   o.connect(g)
   out(g, pan)
+  track(o)
   o.start(t0)
   o.stop(t0 + dur + 0.05)
 }
@@ -105,6 +123,7 @@ function noise({ dur = 0.2, vol = 0.3, type = 'lowpass', f = 1200, to = null, q 
   s.connect(fl)
   fl.connect(g)
   out(g, pan)
+  track(s)
   s.start(t0, Math.random())
   s.stop(t0 + dur + 0.05)
 }
@@ -148,8 +167,8 @@ function startDread() {
   const lp = ctx.createBiquadFilter()
   lp.type = 'lowpass'
   lp.frequency.value = 260
-  lp.Q.value = 3
-  for (const [f, type] of [[49, 'sawtooth'], [51.7, 'sawtooth'], [73.4, 'triangle'], [98.9, 'sine']]) {
+  lp.Q.value = 1.2
+  for (const [f, type] of [[49, 'sawtooth'], [49.6, 'sawtooth'], [73.4, 'triangle'], [98.9, 'sine']]) {
     const o = ctx.createOscillator()
     o.type = type
     o.frequency.value = f
@@ -181,16 +200,31 @@ function startDread() {
   dread = { g, lp, sg, bp }
 }
 // 0..1: how heavy the night drone is.
+let dreadV = -1
 export function setDread(v) {
   if (!ctx || !dread) return
+  // called every frame: only touch the params when the value really moves
+  if (Math.abs(v - dreadV) < 0.01) return
+  dreadV = v
   dread.g.gain.setTargetAtTime(Math.max(0, v) * 0.22, ctx.currentTime, 0.4)
   dread.lp.frequency.setTargetAtTime(180 + v * 420, ctx.currentTime, 0.4)
 }
 // 0..1: static hiss (glitches, the watcher, being looked at).
+// Called every frame. It used to jump the filter to a random frequency every frame, which
+// sounded like broken / corrupted audio; now the hiss wanders slowly and only while audible.
+let staticV = -1
+let staticHopAt = 0
 export function setStatic(v) {
   if (!ctx || !dread) return
-  dread.sg.gain.setTargetAtTime(Math.max(0, v) * 0.16, ctx.currentTime, 0.05)
-  dread.bp.frequency.setTargetAtTime(1800 + Math.random() * 2400, ctx.currentTime, 0.05)
+  const now = ctx.currentTime
+  if (Math.abs(v - staticV) >= 0.01) {
+    staticV = v
+    dread.sg.gain.setTargetAtTime(Math.max(0, v) * 0.16, now, 0.08)
+  }
+  if (v > 0.01 && now >= staticHopAt) {
+    staticHopAt = now + 0.35 + Math.random() * 0.4
+    dread.bp.frequency.setTargetAtTime(1800 + Math.random() * 2400, now, 0.25)
+  }
 }
 
 // Nearest car distance (m) drives the engine rumble.
@@ -201,7 +235,7 @@ export function setTraffic(distance, speed = 15) {
   ambient.rl.frequency.setTargetAtTime(120 + speed * 8, ctx.currentTime, 0.2)
 }
 
-export const sfx = {
+const sounds = {
   // Car hits the player: thump + crunch + cartoon whistle + boing + star chime. All harmless.
   hit(power = 1) {
     tone({ type: 'sine', f: 170, to: 38, dur: 0.32, vol: 0.9 * power })
@@ -645,4 +679,22 @@ export const sfx = {
   error() {
     tone({ type: 'square', f: 200, to: 150, dur: 0.16, vol: 0.08 })
   },
+}
+
+// Minimum gap (s) between two plays of the same sound. These are fired from per-frame random
+// rolls / timers at night and used to stack on top of each other.
+const GAP = { flicker: 0.3, whisper: 1.1, heartbeat: 0.3, glitch: 0.15, step: 0.12, skitter: 0.25, growl: 0.7, shriek: 0.5, screech: 1, reveal: 1, crackle: 0.03, patter: 0.03 }
+const lastAt = {}
+export const sfx = {}
+for (const [k, fn] of Object.entries(sounds)) {
+  const gap = GAP[k]
+  sfx[k] = gap
+    ? (...a) => {
+        if (!ctx) return
+        const now = ctx.currentTime
+        if (now - (lastAt[k] ?? -1e9) < gap) return
+        lastAt[k] = now
+        fn(...a)
+      }
+    : fn
 }

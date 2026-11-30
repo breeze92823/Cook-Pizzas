@@ -10,7 +10,7 @@ import { roomOf } from './guide.js'
 import { buildFaceless, buildShadow, buildWatcher } from './monsters.js'
 import { createNightHud } from '../ui/nightHud.js'
 
-// Night in the pizzeria. From KITCHEN.night.start until midnight the lights drop, the HUD clock
+// Night in the pizzeria. From KITCHEN.night.start (6 PM) until midnight the lights drop (monsters only from night.monstersFrom, 10 PM), the HUD clock
 // glitches and, every so often, something comes in (one at a time):
 // - THE SHADOW (night 1+): crawls out of the dark. "STAND STILL!" Move and it lunges. It hates light:
 //   a shotgun blast (the muzzle flash) drives it off.
@@ -140,6 +140,7 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
   let nextT = 0 // s until the next event
   let lastKind = null
   let facelessDone = false // at most once a night
+  let midnightWarned = false // the "they are coming" banner at monstersFrom, once a night
   let freeUsed = 0 // free revives used tonight (api.freeRevives() a night)
   let bloodMoon = false // every N().bloodMoon.every-th night
   let caughtTonight = false // for the "clean night" achievement
@@ -197,6 +198,7 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
     active = true
     nightNo = day
     nextT = N().firstEvent
+    midnightWarned = quiet // rejoining mid-night: no second warning
     facelessDone = false
     freeUsed = 0
     lost = false
@@ -1038,8 +1040,15 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
       if (isNight && !active) startNight(day)
       else if (!isNight && active && me !== 'down') dawn() // woke up in the morning after bleeding out
       safeT = Math.max(0, safeT - dt)
-      // schedule
-      if (active && !ev && me === 'free') {
+      // schedule: monsters only come from N().monstersFrom (10 PM) until midnight
+      const monsters = minutes >= N().monstersFrom
+      if (active && monsters && !midnightWarned) {
+        midnightWarned = true
+        sfx.nightFall()
+        ui.banner(`IT'S LATE · NIGHT ${day}`, 'They are coming... Survive until midnight!', 'red')
+        flickerBurst(1.4)
+      }
+      if (active && monsters && !ev && me === 'free') {
         nextT -= dt
         if (nextT <= 0) {
           const kind = pickKind()
@@ -1091,7 +1100,6 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
           passOk: !S.revivePass && S.cash >= R.passPrice,
           note: `${api.freeRevives()} free revive${api.freeRevives() > 1 ? 's' : ''} a night${S.revivePass ? ' (Revive Pass)' : ''}  ·  ${Math.max(0, api.freeRevives() - freeUsed)} left tonight`,
         })
-        if (Math.random() < dt * 1.2) sfx.heartbeat(0.3)
         if (downLeft <= 0) bleedOut()
       }
       if (me === 'getup') {

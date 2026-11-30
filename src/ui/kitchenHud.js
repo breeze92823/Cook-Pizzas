@@ -28,7 +28,7 @@ export const ICON = {
 }
 const STEPS = ['dough', 'pin', 'sauce', 'cheese', 'oven', 'pizza']
 const fmtTime = (min) => {
-  const h = Math.floor(min / 60)
+  const h = Math.floor(min / 60) % 24 // the clock runs past midnight (24:00+ = AM)
   const mm = String(Math.floor(min % 60)).padStart(2, '0')
   return `${((h + 11) % 12) + 1}:${mm} ${h >= 12 ? 'PM' : 'AM'}`
 }
@@ -52,7 +52,7 @@ export function createKitchenHud(hud) {
       <div class="k-money"><i>${ICON.dollar}</i><span class="t k-moneyn">75</span></div>
       <div class="k-econ"><span class="t k-wins"></span><span class="t k-extras"></span></div>
     </div>
-    <div class="k-bar"><button class="k-gslot hit" type="button"><span class="t k-slotn">1</span><div class="k-sloticon">${ICON.gun}</div></button><button class="k-slot hit" type="button"><span class="t k-slotn">2</span><div class="k-sloticon k-itemicon"></div></button></div>
+    <div class="k-bar"><button class="k-gslot hit" type="button"><span class="t k-slotn">1</span><div class="k-sloticon">${ICON.gun}</div></button>${[2, 3, 4, 5].map((n) => `<button class="k-slot hit" type="button" data-i="${n - 2}"><span class="t k-slotn">${n}</span><div class="k-sloticon"></div></button>`).join('')}</div>
     <button class="k-fire hit" type="button"><span class="t">FIRE</span></button>
     <div class="k-alert"><span class="t k-a1"></span><span class="t k-a2"></span></div>
     <div class="k-notify"><i>${ICON.bell}</i><span class="t k-notifyt"></span></div>
@@ -99,7 +99,6 @@ export function createKitchenHud(hud) {
     next: $('.k-next'),
     nextText: $('.k-nexttext'),
     nextFill: $('.k-nextfill'),
-    slotIcon: $('.k-itemicon'),
     gslot: $('.k-gslot'),
     fire: $('.k-fire'),
     alert: $('.k-alert'),
@@ -108,7 +107,7 @@ export function createKitchenHud(hud) {
     notify: $('.k-notify'),
     notifyT: $('.k-notifyt'),
     scare: $('.k-scare'),
-    slot: $('.k-slot'),
+    slots: [...root.querySelectorAll('.k-slot')],
     drop: $('.k-drop'),
     lobby: $('.k-lobby'),
     ring: $('.k-ring'),
@@ -229,13 +228,29 @@ export function createKitchenHud(hud) {
         el.streak.textContent = v ? `STREAK x${v.toFixed(1)}` : ''
       })
     },
-    setHeld(kind) {
-      set('held', kind, (v) => {
-        el.slotIcon.innerHTML = v ? ICON[v] : ''
-        el.slot.classList.toggle('has', !!v)
-        el.drop.classList.toggle('on', !!v)
-        el.pizzaN.textContent = v === 'pizza' ? 'x1' : 'x0'
+    // The hotbar's item slots (keys 2-5): kinds = icon per slot (null = empty), its length = slots
+    // you own; sel = the one in your hands (-1 = the shotgun is out); pizzas = finished ones carried.
+    setSlots(kinds, sel, pizzas) {
+      set('slots', `${kinds.join(',')}|${sel}|${pizzas}`, () => {
+        el.slots.forEach((b, i) => {
+          const k = kinds[i]
+          b.style.display = i < kinds.length ? '' : 'none'
+          b.querySelector('.k-sloticon').innerHTML = k ? ICON[k] : ''
+          b.classList.toggle('has', !!k)
+          b.classList.toggle('sel', i === sel)
+        })
+        document.body.classList.toggle('hb-many', kinds.length >= 3)
+        el.drop.classList.toggle('on', sel >= 0 && !!kinds[sel])
+        el.pizzaN.textContent = `x${pizzas}`
       })
+    },
+    // a pizza just went into slot i
+    slotPop(i) {
+      const b = el.slots[i]
+      if (!b) return
+      b.classList.remove('pop')
+      void b.offsetWidth
+      b.classList.add('pop')
     },
     // sub: a second line (stars, order / customer bonuses)
     popMoney(amount, vip, sub = '') {
@@ -347,7 +362,7 @@ export function createKitchenHud(hud) {
       el.gslot.addEventListener('click', fn)
     },
     onItemSlot(fn) {
-      el.slot.addEventListener('click', fn)
+      el.slots.forEach((b) => b.addEventListener('click', () => fn(+b.dataset.i)))
     },
     onFire(fn) {
       el.fire.addEventListener('pointerdown', (e) => {

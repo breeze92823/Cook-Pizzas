@@ -98,7 +98,7 @@ body.prep-mode .touch-root { display: none !important; }
 #hud .k-moneyn { font-size: calc(var(--u) * 3.6); color: #4cf04a; --s: #0b3a08; }
 #hud .k-money.bump { animation: k-bump 0.5s cubic-bezier(.2,1.6,.4,1); transform-origin: left center; }
 
-/* ---- hotbar: 1 = shotgun (once unlocked), 2 = what you hold ---- */
+/* ---- hotbar: 1 = shotgun (once unlocked), 2-5 = the item slots (the selected one is in your hands) ---- */
 #hud .k-bar { position: absolute; left: 50%; bottom: calc(var(--u) * 1.6); transform: translateX(-50%); display: flex; align-items: flex-end; gap: calc(var(--u) * 0.9); }
 #hud .k-slot, #hud .k-gslot {
   position: relative; pointer-events: auto; cursor: pointer; font: inherit; color: inherit;
@@ -109,10 +109,11 @@ body.prep-mode .touch-root { display: none !important; }
 #hud .k-gslot { display: none; }
 #hud .k-gslot.show { display: block; }
 #hud .k-slot.has { opacity: 1; }
-body:not(.gun-out) #hud .k-slot.has, #hud .k-gslot.on { opacity: 1; background: linear-gradient(#ffe27a, #f0a914); border-color: #6a4204; transform: scale(1.1); }
+body:not(.gun-out) #hud .k-slot.sel, #hud .k-gslot.on { opacity: 1; background: linear-gradient(#ffe27a, #f0a914); border-color: #6a4204; transform: scale(1.1); }
 #hud .k-gslot.pulse { opacity: 1; animation: k-pulse 0.8s ease-in-out infinite; }
 #hud .k-slotn { position: absolute; left: calc(var(--u) * 0.5); top: calc(var(--u) * 0.2); font-size: calc(var(--u) * 1.1); }
 #hud .k-sloticon { width: 100%; height: 100%; }
+#hud .k-slot.pop { animation: k-bump 0.45s cubic-bezier(.2,1.6,.4,1); }
 
 /* ---- buttons ---- */
 #hud .k-drop, #hud .k-exit, #hud .k-lobby {
