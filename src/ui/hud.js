@@ -1,8 +1,31 @@
 import './hud.css'
 import { sfx } from '../audio.js'
+import { ACHIEVEMENTS, BOOK, CLASSES, COSMETICS, PROGRESS, QUESTS, SHOP_ITEMS } from '../config.js'
+import {
+  achievementProgress,
+  buyCosm,
+  claimBookPage,
+  claimQuest,
+  claimStreak,
+  equipCosm,
+  onChange as onProgressChange,
+  onNotice,
+  ownsCosm,
+  P,
+  quests,
+  questsEnd,
+  questsReady,
+  rewardText,
+  save as saveProgress,
+  season,
+  spendWins,
+  streakStatus,
+  tagTitle,
+  weekly,
+} from '../progress.js'
 
-// The lobby HUD (DOM over the canvas), built from the reference screenshots. Every currency price
-// in a panel is in Wins: gems are shown but nothing is ever sold for them (see CLAUDE.md).
+// The lobby HUD (DOM over the canvas), built from the reference screenshots. Every price is in
+// Wins (progress.js); gems are not used anywhere (see CLAUDE.md).
 
 const SVG = {
   gem: `<svg viewBox="0 0 100 100"><defs><linearGradient id="gg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6c9ff"/><stop offset=".5" stop-color="#b45cf5"/><stop offset="1" stop-color="#6a22c9"/></linearGradient></defs><path d="M50 4 86 30 74 90H26L14 30Z" fill="url(#gg)" stroke="#2c0f66" stroke-width="5" stroke-linejoin="round"/><path d="M50 4 38 30h24ZM14 30h72M38 30 26 90M62 30l12 60M38 30l12 60 12-60" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="3"/><path d="M26 22 44 10 38 30Z" fill="#fff" opacity=".7"/></svg>`,
@@ -14,58 +37,40 @@ const SVG = {
   coin: `<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="44" fill="#ffcf33" stroke="#7a4a00" stroke-width="7"/><circle cx="50" cy="50" r="30" fill="none" stroke="#e29a0a" stroke-width="6"/><path d="M33 36l9 28 8-20 8 20 9-28" fill="none" stroke="#7a4a00" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
 }
 
-const SHOP_ITEMS = [
-  { id: 'hat-chef', em: '👨‍🍳', name: 'Golden Chef Hat', price: 1800 },
-  { id: 'trail-sparks', em: '✨', name: 'Spark Trail', price: 2400 },
-  { id: 'oven-pro', em: '🔥', name: 'Pro Oven', price: 3600 },
-  { id: 'scooter', em: '🛵', name: 'Delivery Scooter', price: 5200 },
-  { id: 'pizza-cutter', em: '🍕', name: 'Mega Cutter', price: 2900 },
-  { id: 'limited', em: '🚀', name: 'Rocket Launcher', price: 9500 },
-]
-const CLASSES = [
-  { id: 'Deliverer', em: '🛵', cost: 0 },
-  { id: 'Chef', em: '👨‍🍳', cost: 1500 },
-  { id: 'Pizza Guy', em: '🍕', cost: 3000 },
-  { id: 'The Boss', em: '👑', cost: 12000 },
-]
-
-const load = (k, d) => {
-  try {
-    const v = localStorage.getItem(`cookpizzas.${k}`)
-    return v == null ? d : JSON.parse(v)
-  } catch {
-    return d
-  }
-}
-const save = (k, v) => {
-  try {
-    localStorage.setItem(`cookpizzas.${k}`, JSON.stringify(v))
-  } catch {}
+const fmtDur = (s) => {
+  s = Math.max(0, Math.ceil(s))
+  const d = Math.floor(s / 86400)
+  const hms = [Math.floor(s / 3600) % 24, Math.floor(s / 60) % 60, s % 60].map((n) => String(n).padStart(2, '0')).join(':')
+  return d > 0 ? `${d}d ${hms}` : hms
 }
 
-export function createHud({ onPlay, onRole } = {}) {
-  const state = { wins: load('wins', 4000), owned: load('owned', []), role: load('role', 'Deliverer'), classes: load('classes', ['Deliverer']), streak: load('streak', { day: 1, claimed: '' }) }
+// onCosm(): a cosmetic was bought / equipped (main.js re-dresses the hat, the kitchen re-tints).
+export function createHud({ onPlay, onRole, onCosm } = {}) {
   const root = document.createElement('div')
   root.id = 'hud'
   root.innerHTML = `
-    <div class="pill gems"><span class="t" id="hud-gems">105</span>${SVG.gem}</div>
-    <button class="plus hit" aria-label="Get gems" id="hud-plus"></button>
-    <div class="pill role">${SVG.cap}<span class="t" id="hud-role">${state.role}</span></div>
+    <div class="pill gems wins-pill"><span class="t" id="hud-wins">0</span>${SVG.coin}</div>
+    <div class="pill role">${SVG.cap}<span class="t" id="hud-role"></span></div>
 
     <button class="limited hit" id="hud-limited" aria-label="Limited time offer">
       <div class="rays"></div>
-      <div class="gun">${SVG.gun}</div>
-      <span class="t x2">2x</span>
+      <div class="gun offer-em" id="hud-offer-em"></div>
+      <span class="t x2" id="hud-offer-tag"></span>
       <span class="t lt">LIMITED TIME</span>
-      <span class="t price">${SVG.coin}<span>1,250</span></span>
-      <span class="t timer" id="hud-timer">22:39:01</span>
+      <span class="t price">${SVG.coin}<span id="hud-offer-price"></span></span>
+      <span class="t timer" id="hud-timer"></span>
     </button>
 
     <div class="stack">
-    <button class="btn shop hit" id="hud-shop"><span class="keyhint">B</span>${SVG.basket}<span class="t">SHOP</span><span class="badge t">!</span></button>
+    <button class="btn shop hit" id="hud-shop"><span class="keyhint">B</span>${SVG.basket}<span class="t">SHOP</span><span class="badge t" id="hud-shop-badge">!</span></button>
     <button class="btn classes hit" id="hud-classes"><span class="ico">?</span><span class="t">Classes</span></button>
-    <button class="btn streak hit" id="hud-streak">${SVG.fire}<span class="t" id="hud-streak-t">Day ${state.streak.day} streak</span></button>
+    <button class="btn streak hit" id="hud-streak">${SVG.fire}<span class="t" id="hud-streak-t">Day 1 streak</span><span class="badge t" id="hud-streak-badge">!</span></button>
+    <div class="row2">
+      <button class="mini book hit" id="hud-book"><span class="em">📖</span><span class="t">Book</span><span class="badge t" id="hud-book-badge">!</span></button>
+      <button class="mini quests hit" id="hud-quests"><span class="em">📜</span><span class="t">Quests</span><span class="badge t" id="hud-quests-badge">!</span></button>
     </div>
+    </div>
+    <div class="season t" id="hud-season"></div>
 
     <button class="play hit" id="hud-play">${SVG.pizza}<span class="t">PLAY</span></button>
 
@@ -107,73 +112,192 @@ export function createHud({ onPlay, onRole } = {}) {
     if (e.target === veil) hide()
   })
 
-  function shopPanel() {
+  const kdesc = (s) => `<div class="kdesc">${s}</div>`
+  const buyBtn = (id, have, price) => `<button class="go hit" data-id="${id}" ${have || P.wins < price ? 'disabled' : ''}>${have ? 'Owned' : P.wins >= price ? 'Buy' : 'Need Wins'}</button>`
+  function buyItem(it) {
+    if (P.owned.includes(it.id) || !spendWins(it.price)) return false
+    P.owned.push(it.id)
+    saveProgress()
+    sfx.coin()
+    toast(`Bought ${it.name}! ${it.desc}`)
+    refresh()
+    return true
+  }
+  // Cosmetics (hat / kitchen theme / pizza box): buy once with Wins, then equip.
+  function cosmeticsHtml() {
+    const KIND = { hat: 'HATS (teammates see it)', theme: 'KITCHEN THEMES', box: 'PIZZA BOXES' }
+    return Object.entries(COSMETICS)
+      .map(([kind, list]) => {
+        const cards = list
+          .map((it) => {
+            const own = ownsCosm(kind, it.id)
+            const on = (P.cosm[kind] || '') === it.id
+            const label = on ? 'Equipped' : own ? 'Equip' : P.wins >= it.price ? 'Buy' : 'Need Wins'
+            return `<div class="card ${on ? 'sel' : ''}"><div class="em">${it.em}</div><div class="t" style="font-size:inherit">${it.name}</div>${own ? '<span>Owned</span>' : winsHtml(it.price)}<button class="go hit" data-cosm="${kind}:${it.id}" ${on || (!own && P.wins < it.price) ? 'disabled' : ''}>${label}</button></div>`
+          })
+          .join('')
+        return `<h3 class="t" style="font-size:inherit;margin:0.6em 0 0.3em">${KIND[kind]}</h3><div class="grid">${cards}</div>`
+      })
+      .join('')
+  }
+
+  // BOOK: achievements + the collection pages.
+  function bookPanel(tab = 'achievements') {
+    const tabs = `<div class="tabs"><button class="hit ${tab === 'achievements' ? 'on' : ''}" data-tab="achievements">Achievements</button><button class="hit ${tab === 'collection' ? 'on' : ''}" data-tab="collection">Collection</button></div>`
+    let body = ''
+    if (tab === 'achievements') {
+      const done = P.achievements.length
+      body = `<p class="sub">${done}/${ACHIEVEMENTS.length} unlocked</p><div class="grid">${ACHIEVEMENTS.map((a) => {
+        const have = P.achievements.includes(a.id)
+        const n = achievementProgress(a)
+        return `<div class="card ${have ? 'done' : 'locked'}"><div class="em">${have ? '🏆' : '🔒'}</div><div class="t" style="font-size:inherit">${a.name}</div>${kdesc(a.desc)}<div class="bar"><div style="width:${Math.round((n / a.goal) * 100)}%"></div></div>${kdesc(`${n.toLocaleString()}/${a.goal.toLocaleString()} · ${a.wins.toLocaleString()} Wins`)}</div>`
+      }).join('')}</div>`
+    } else {
+      body = BOOK.map((pg) => {
+        const have = P.book[pg.id] || []
+        const full = have.length >= pg.entries.length
+        const claimed = P.bookClaimed.includes(pg.id)
+        const claim = full && !claimed ? `<button class="close hit claim" data-page="${pg.id}">Claim ${pg.wins.toLocaleString()} Wins</button>` : `<p class="kdesc">${claimed ? 'Page complete ✔' : `Complete the page: ${pg.wins.toLocaleString()} Wins`}</p>`
+        return `<h3 class="t" style="font-size:inherit;margin:0.6em 0 0.3em">${pg.name.toUpperCase()} ${have.length}/${pg.entries.length}</h3><div class="grid">${pg.entries.map(([id, em, name]) => `<div class="card ${have.includes(id) ? 'done' : 'locked'}"><div class="em">${have.includes(id) ? em : '❔'}</div><div class="t" style="font-size:inherit">${have.includes(id) ? name : '???'}</div></div>`).join('')}</div>${claim}`
+      }).join('')
+    }
+    show(`<h2 class="t">BOOK</h2>${tabs}${body}`, () => {
+      panel.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => bookPanel(b.dataset.tab)))
+      panel.querySelectorAll('[data-page]').forEach((b) =>
+        b.addEventListener('click', () => {
+          const w = claimBookPage(b.dataset.page)
+          if (!w) return
+          sfx.chime()
+          toast(`Page complete: +${w.toLocaleString()} Wins!`)
+          refresh()
+          bookPanel('collection')
+        }),
+      )
+    })
+  }
+
+  // QUESTS: this week's six, each claimable when done; all six = a bonus.
+  function questsPanel() {
+    const qs = quests()
+    const doneAll = qs.filter((q) => q.claimed).length
     show(
-      `<h2 class="t">SHOP</h2><p class="sub">Your Wins: ${winsHtml(state.wins)}</p><div class="grid">${SHOP_ITEMS.map(
-        (it) => `<div class="card"><div class="em">${it.em}</div><div class="t" style="font-size:inherit">${it.name}</div>${winsHtml(it.price)}<button class="go hit" data-id="${it.id}" ${state.owned.includes(it.id) ? 'disabled' : ''}>${state.owned.includes(it.id) ? 'Owned' : state.wins >= it.price ? 'Buy' : 'Need Wins'}</button></div>`,
-      ).join('')}</div>`,
+      `<h2 class="t">WEEKLY QUESTS</h2><p class="sub">New quests in ${fmtDur((questsEnd() - Date.now()) / 1000)}  ·  ${doneAll}/${qs.length} claimed  ·  all six: +${rewardText(QUESTS.bonus)}</p><div class="grid">${qs
+        .map((q) => {
+          const ready = !q.claimed && q.done >= q.n
+          return `<div class="card ${q.claimed ? 'done' : ''}"><div class="em">${q.claimed ? '✅' : ready ? '🎁' : '📜'}</div><div class="t" style="font-size:inherit">${q.text}</div><div class="bar"><div style="width:${Math.round((q.done / q.n) * 100)}%"></div></div>${kdesc(`${q.done}/${q.n} · ${rewardText(q.reward)}`)}<button class="go hit" data-quest="${q.id}" ${ready ? '' : 'disabled'}>${q.claimed ? 'Claimed' : ready ? 'Claim' : 'In progress'}</button></div>`
+        })
+        .join('')}</div>`,
       () =>
-        panel.querySelectorAll('.go').forEach((b) =>
+        panel.querySelectorAll('[data-quest]').forEach((b) =>
           b.addEventListener('click', () => {
-            const it = SHOP_ITEMS.find((x) => x.id === b.dataset.id)
-            if (state.owned.includes(it.id) || state.wins < it.price) return
-            state.wins -= it.price
-            state.owned.push(it.id)
-            save('wins', state.wins)
-            save('owned', state.owned)
-            sfx.coin()
-            toast(`Bought ${it.name}!`)
-            shopPanel()
+            const t = claimQuest(b.dataset.quest)
+            if (!t) return
+            sfx.chime()
+            toast(`Quest done: +${t}!`, 3200)
+            refresh()
+            questsPanel()
           }),
         ),
+    )
+  }
+
+  function shopPanel() {
+    const wk = weekly()
+    const offer = wk.item
+    show(
+      `<h2 class="t">SHOP</h2><p class="sub">Your Wins: ${winsHtml(P.wins)}</p><p class="kdesc">Earn Wins by cooking, surviving nights, daily goals, the streak and the Lucky Chest</p>
+      <h3 class="t" style="font-size:inherit;margin:0.3em 0">LIMITED TIME · ${fmtDur((wk.endsAt - Date.now()) / 1000)} left</h3>
+      <div class="grid"><div class="card sel"><div class="em">${offer.em}</div><div class="t" style="font-size:inherit">${offer.name}</div>${kdesc(offer.desc)}${winsHtml(offer.price)}${buyBtn(offer.id, P.owned.includes(offer.id), offer.price)}</div></div>
+      <h3 class="t" style="font-size:inherit;margin:0.6em 0 0.3em">PERKS</h3>
+      <div class="grid">${SHOP_ITEMS.map((it) => `<div class="card"><div class="em">${it.em}</div><div class="t" style="font-size:inherit">${it.name}</div>${kdesc(it.desc)}${winsHtml(it.price)}${buyBtn(it.id, P.owned.includes(it.id), it.price)}</div>`).join('')}</div>
+      ${cosmeticsHtml()}`,
+      () => {
+        panel.querySelectorAll('.go[data-id]').forEach((b) =>
+          b.addEventListener('click', () => {
+            const it = SHOP_ITEMS.find((x) => x.id === b.dataset.id) ?? (offer.id === b.dataset.id ? offer : null)
+            if (it && buyItem(it)) shopPanel()
+          }),
+        )
+        panel.querySelectorAll('.go[data-cosm]').forEach((b) =>
+          b.addEventListener('click', () => {
+            const [kind, id] = b.dataset.cosm.split(':')
+            const ok = ownsCosm(kind, id) ? equipCosm(kind, id) : buyCosm(kind, id)
+            if (!ok) return sfx.click()
+            sfx.coin()
+            refresh()
+            onCosm?.()
+            shopPanel()
+          }),
+        )
+      },
     )
   }
   function classesPanel() {
+    const titleCards = PROGRESS.nightTitles.map((t) => {
+      const have = P.titles.includes(t.title)
+      const on = P.title === t.title
+      return `<div class="card ${on ? 'sel' : ''}"><div class="em">${have ? '🌙' : '🔒'}</div><div class="t" style="font-size:inherit">${t.title}</div>${kdesc(have ? 'Night title' : `Survive night ${t.night}`)}<button class="go hit" data-title="${t.title}" ${have ? '' : 'disabled'}>${on ? 'Shown' : have ? 'Show' : 'Locked'}</button></div>`
+    })
     show(
-      `<h2 class="t">CLASSES</h2><p class="sub">Pick your role. Your Wins: ${winsHtml(state.wins)}</p><div class="grid">${CLASSES.map((c) => {
-        const have = state.classes.includes(c.id)
-        return `<div class="card ${state.role === c.id ? 'sel' : ''}"><div class="em">${c.em}</div><div class="t" style="font-size:inherit">${c.id}</div>${have ? '<span>Unlocked</span>' : winsHtml(c.cost)}<button class="go hit" data-id="${c.id}" ${!have && state.wins < c.cost ? 'disabled' : ''}>${state.role === c.id ? 'Equipped' : have ? 'Equip' : 'Unlock'}</button></div>`
-      }).join('')}</div>`,
-      () =>
-        panel.querySelectorAll('.go').forEach((b) =>
+      `<h2 class="t">CLASSES</h2><p class="sub">Pick your role: each one has a perk. Your Wins: ${winsHtml(P.wins)}</p><div class="grid">${CLASSES.map((c) => {
+        const have = P.classes.includes(c.id)
+        return `<div class="card ${P.role === c.id ? 'sel' : ''}"><div class="em">${c.em}</div><div class="t" style="font-size:inherit">${c.id}</div>${kdesc(c.perk)}${have ? '<span>Unlocked</span>' : winsHtml(c.cost)}<button class="go hit" data-id="${c.id}" ${!have && P.wins < c.cost ? 'disabled' : ''}>${P.role === c.id ? 'Equipped' : have ? 'Equip' : 'Unlock'}</button></div>`
+      }).join('')}</div>
+      <h3 class="t" style="font-size:inherit;margin:0.6em 0 0.3em">NIGHT TITLES</h3>
+      <div class="grid">${titleCards.join('')}<div class="card ${P.title ? '' : 'sel'}"><div class="em">🧢</div><div class="t" style="font-size:inherit">Class name</div>${kdesc('Show your class instead')}<button class="go hit" data-title="">${P.title ? 'Show' : 'Shown'}</button></div></div>`,
+      () => {
+        panel.querySelectorAll('.go[data-id]').forEach((b) =>
           b.addEventListener('click', () => {
             const c = CLASSES.find((x) => x.id === b.dataset.id)
-            if (!state.classes.includes(c.id)) {
-              if (state.wins < c.cost) return
-              state.wins -= c.cost
-              state.classes.push(c.id)
-              save('wins', state.wins)
-              save('classes', state.classes)
+            if (!P.classes.includes(c.id)) {
+              if (!spendWins(c.cost)) return
+              P.classes.push(c.id)
             }
-            state.role = c.id
-            save('role', c.id)
-            $('hud-role').textContent = c.id
-            onRole?.(c.id)
+            P.role = c.id
+            saveProgress()
+            refresh()
+            onRole?.()
             sfx.coin()
+            toast(`${c.id}: ${c.perk}`)
             classesPanel()
           }),
-        ),
+        )
+        panel.querySelectorAll('.go[data-title]').forEach((b) =>
+          b.addEventListener('click', () => {
+            P.title = b.dataset.title
+            saveProgress()
+            refresh()
+            onRole?.()
+            sfx.click()
+            classesPanel()
+          }),
+        )
+      },
     )
   }
+  function rewardText(r) {
+    return [r.wins ? `${r.wins.toLocaleString()} Wins` : '', r.revives ? `${r.revives} revive${r.revives > 1 ? 's' : ''}` : '', r.boost ? `${Math.round(r.boost / 60)} min 2x cash` : ''].filter(Boolean).join(' + ')
+  }
   function streakPanel() {
-    const today = new Date().toDateString()
-    const can = state.streak.claimed !== today
+    const s = streakStatus()
+    const done = (d) => d < s.day || (d === s.day && !s.can)
+    const next = (new Date().setHours(24, 0, 0, 0) - Date.now()) / 1000
     show(
-      `<h2 class="t">DAILY REWARDS</h2><p class="sub">Come back every day to grow your streak!</p><div class="grid">${Array.from({ length: 7 }, (_, i) => {
-        const d = i + 1
-        const done = d < state.streak.day || (d === state.streak.day && !can)
-        return `<div class="card ${d === state.streak.day ? 'sel' : ''}"><div class="t" style="font-size:inherit">Day ${d}</div><div class="em">${done ? '✅' : d === 7 ? '🎁' : '🪙'}</div>${winsHtml(d * 250)}</div>`
-      }).join('')}</div>${can ? '<button class="close hit" id="hud-claim" style="background:linear-gradient(#92f76a,#36b81f);border-color:#1b7a12;box-shadow:0 .25em 0 #124f0c">Claim Day ' + state.streak.day + '</button>' : ''}`,
+      `<h2 class="t">DAILY REWARDS</h2><p class="sub">${s.lost ? 'You missed a day, so your streak started again. ' : ''}Come back every day: miss one and it starts at Day 1!</p><div class="grid">${PROGRESS.streak
+        .map((r, i) => {
+          const d = i + 1
+          return `<div class="card ${d === s.day ? 'sel' : ''}"><div class="t" style="font-size:inherit">Day ${d}</div><div class="em">${done(d) ? '✅' : d === PROGRESS.streak.length ? '🎁' : r.revives ? '💖' : '🪙'}</div>${kdesc(rewardText(r))}</div>`
+        })
+        .join('')}</div>${s.can ? `<button class="close hit claim" id="hud-claim">Claim Day ${s.day}</button>` : `<p class="sub">Next reward in ${fmtDur(next)}</p>`}`,
       () => {
         const claim = $('hud-claim')
         if (claim)
           claim.onclick = () => {
-            state.wins += state.streak.day * 250
-            state.streak.claimed = today
-            save('wins', state.wins)
-            save('streak', state.streak)
+            const r = claimStreak()
+            if (!r) return
             sfx.chime()
-            toast(`+${(state.streak.day * 250).toLocaleString()} Wins!`)
+            toast(`Day ${r.day}: +${rewardText(r)}!`, 3000)
+            refresh()
             streakPanel()
           }
       },
@@ -195,11 +319,32 @@ export function createHud({ onPlay, onRole } = {}) {
   $('hud-shop').onclick = openShop
   $('hud-classes').onclick = classesPanel
   $('hud-streak').onclick = streakPanel
-  $('hud-limited').onclick = shopPanel
-  $('hud-plus').onclick = () => {
-    sfx.click()
-    toast('Gems are earned by playing. Keep cooking!')
+  $('hud-book').onclick = () => bookPanel()
+  $('hud-quests').onclick = questsPanel
+  // Achievements / book entries / quests: queued toasts so none hides another.
+  const notices = []
+  let noticeBusy = false
+  function nextNotice() {
+    const n = notices.shift()
+    if (!n) return (noticeBusy = false)
+    noticeBusy = true
+    sfx.chime()
+    toast(`${n[0]}  ·  ${n[1]}`, 3200)
+    setTimeout(nextNotice, 3400)
   }
+  onNotice((title, sub) => {
+    notices.push([title, sub])
+    if (!noticeBusy) nextNotice()
+    refresh()
+  })
+  // Seasonal event ribbon
+  const ss = season()
+  if (ss) {
+    $('hud-season').textContent = `❄ ${ss.name}: limited ${ss.recipe.name} in the kitchen shop!`.replace('❄', ss.id === 'halloween' ? '🎃' : '❄️')
+    $('hud-season').style.color = ss.color
+    $('hud-season').classList.add('on')
+  }
+  $('hud-limited').onclick = shopPanel
   $('hud-play').onclick = () => {
     sfx.start()
     onPlay?.()
@@ -210,13 +355,38 @@ export function createHud({ onPlay, onRole } = {}) {
     else if (e.code === 'Escape' && open) hide()
   })
 
-  // --- limited-time countdown ---------------------------------------------------------------------
-  let secs = 22 * 3600 + 39 * 60 + 1
-  const fmt = (s) => [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((n) => String(n).padStart(2, '0')).join(':')
-  setInterval(() => {
-    secs = secs > 0 ? secs - 1 : 24 * 3600
-    $('hud-timer').textContent = fmt(secs)
-  }, 1000)
+  // --- live numbers: Wins, role, streak badge, weekly offer + its countdown -------------------------
+  const last = {}
+  const set = (key, v, fn) => {
+    if (last[key] === v) return
+    last[key] = v
+    fn(v)
+  }
+  function refresh() {
+    set('wins', P.wins, (v) => ($('hud-wins').textContent = v.toLocaleString()))
+    set('role', tagTitle(), (v) => ($('hud-role').textContent = v))
+    const s = streakStatus()
+    set('streak', `${s.day}|${s.can}`, () => {
+      $('hud-streak-t').textContent = s.can ? `Claim Day ${s.day}!` : `Day ${s.day} streak`
+      $('hud-streak-badge').style.display = s.can ? '' : 'none'
+    })
+    const wk = weekly()
+    const owned = P.owned.includes(wk.item.id)
+    set('offer', wk.item.id, () => {
+      $('hud-offer-em').textContent = wk.item.em
+      $('hud-offer-tag').textContent = wk.item.tag
+      $('hud-offer-price').textContent = wk.item.price.toLocaleString()
+    })
+    set('timer', owned ? 'OWNED' : fmtDur((wk.endsAt - Date.now()) / 1000), (v) => ($('hud-timer').textContent = v))
+    const affordable = [...SHOP_ITEMS, wk.item].some((it) => !P.owned.includes(it.id) && P.wins >= it.price)
+    set('badge', affordable, (v) => ($('hud-shop-badge').style.display = v ? '' : 'none'))
+    const bookReady = BOOK.some((pg) => !P.bookClaimed.includes(pg.id) && (P.book[pg.id]?.length ?? 0) >= pg.entries.length)
+    set('bookBadge', bookReady, (v) => ($('hud-book-badge').style.display = v ? '' : 'none'))
+    set('questBadge', questsReady() > 0, (v) => ($('hud-quests-badge').style.display = v ? '' : 'none'))
+  }
+  refresh()
+  setInterval(refresh, 1000)
+  onProgressChange(refresh)
 
   return {
     el: root,
@@ -230,7 +400,7 @@ export function createHud({ onPlay, onRole } = {}) {
       shopOverride = fn
     },
     closePanel: hide,
-    state,
+    refresh,
     // Floating "E / action" prompt at a screen position (px), or hidden when `info` is null.
     setPrompt(x, y, info) {
       if (!info) {

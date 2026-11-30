@@ -16,23 +16,25 @@ import {
 import { bake } from '../bake.js'
 import { LOBBY } from '../config.js'
 import { neon, put, solidBox, solidPole, std } from '../propkit.js'
-import { mulberry32, paintPlanks } from '../textures.js'
+import { paintPlanks } from '../textures.js'
 import { boxGeo, clockIcon, gemIcon, glowMat, paintBeam, paintHazard, paintSoftGlow, pillSign, SCHEMES, tex } from './kit.js'
 
-const NAMES = ['PizzaKing', 'DoughMaster', 'CheeseLord', 'SauceBoss', 'CrustyCook', 'OvenOwl', 'SliceQueen', 'MozzaMan', 'PepperoniPro', 'BasilBandit', 'TopCrust', 'HotShot']
-const TITLES = ['PIZZAS SOLD', 'BEST SHIFT', 'TOP CHEFS']
-const SUFFIX = ['', '', 'K']
+// The three kiosks show the first three LEADERBOARDS (config.js): real Bloxity top 10s, fed by
+// main.js setBoard(i, rows). Offline / signed out they show just your own score.
+const TITLES = ['PIZZAS SOLD', 'BEST NIGHT', 'REBIRTHS']
+const SUBTITLES = ['THIS WEEK', 'ALL TIME', 'ALL TIME']
 
-function paintBoard(title, accent, seed, tick) {
+function paintBoard(title, accent, seed, sub = '') {
   const c = document.createElement('canvas')
   c.width = 512
   c.height = 1024
   const t = new CanvasTexture(c)
   t.colorSpace = SRGBColorSpace
   t.anisotropy = 8
-  const rand = mulberry32(seed)
-  const base = Array.from({ length: 10 }, (_, i) => Math.round(9000 / (i * 0.6 + 1) + rand() * 400))
-  const draw = (k = 0) => {
+  let rows = []
+  // next: [{ name, value, me }] (top first), or undefined to redraw the last rows
+  const draw = (next) => {
+    if (Array.isArray(next)) rows = next.slice(0, 10)
     const x = c.getContext('2d')
     x.fillStyle = '#0c1226'
     x.fillRect(0, 0, 512, 1024)
@@ -49,13 +51,26 @@ function paintBoard(title, accent, seed, tick) {
     x.lineJoin = 'round'
     x.lineWidth = 10
     x.strokeStyle = '#0b1230'
-    x.strokeText(title, 256, 62)
+    x.strokeText(title, 256, 52)
     x.fillStyle = '#fff'
-    x.fillText(title, 256, 62)
-    for (let i = 0; i < 10; i++) {
+    x.fillText(title, 256, 52)
+    x.font = '600 24px Fredoka, sans-serif'
+    x.lineWidth = 6
+    x.strokeText(sub, 256, 96)
+    x.fillStyle = accent
+    x.fillText(sub, 256, 96)
+    if (!rows.length) {
+      x.font = '600 34px Fredoka, sans-serif'
+      x.fillStyle = 'rgba(255,255,255,0.7)'
+      x.fillText('Play to get on the board!', 256, 520)
+    }
+    for (let i = 0; i < rows.length; i++) {
       const y = 140 + i * 88
       const g = x.createLinearGradient(0, y, 512, y)
-      if (i < 3) {
+      if (rows[i].me) {
+        g.addColorStop(0, '#2fae3a')
+        g.addColorStop(1, '#52d65a')
+      } else if (i < 3) {
         g.addColorStop(0, '#ff9a2b')
         g.addColorStop(1, '#ffb54a')
       } else {
@@ -74,9 +89,10 @@ function paintBoard(title, accent, seed, tick) {
       x.textAlign = 'left'
       x.lineWidth = 7
       x.strokeStyle = 'rgba(8,14,50,0.9)'
-      x.strokeText(`${i + 1}`, 30, y + 40)
+      const rank = rows[i].rank ?? i + 1
+      x.strokeText(`${rank}`, 30, y + 40)
       x.fillStyle = '#fff'
-      x.fillText(`${i + 1}`, 30, y + 40)
+      x.fillText(`${rank}`, 30, y + 40)
       x.fillStyle = ['#ffd24a', '#7ee8ff', '#ff8fd0', '#9dff8a'][(i + seed) % 4]
       x.beginPath()
       x.arc(104, y + 38, 24, 0, 7)
@@ -86,19 +102,22 @@ function paintBoard(title, accent, seed, tick) {
       x.arc(104, y + 46, 18, 0, 7)
       x.fill()
       x.font = '600 32px Fredoka, sans-serif'
-      const name = NAMES[(i * 5 + seed) % NAMES.length]
+      x.fillStyle = '#fff'
+      let name = String(rows[i].name || 'Player')
+      while (name.length > 3 && x.measureText(name).width > 250) name = name.slice(0, -2)
+      if (name !== String(rows[i].name || 'Player')) name += '…'
       x.strokeText(name, 142, y + 40)
       x.fillText(name, 142, y + 40)
       x.textAlign = 'right'
-      const v = base[i] + (i === 4 ? k : 0)
-      const val = v > 9999 ? `${(v / 1000).toFixed(1)}K` : `${v}`
+      const v = Math.floor(rows[i].value) || 0
+      const val = v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v > 9999 ? `${(v / 1000).toFixed(1)}K` : `${v}`
       x.strokeText(val, 486, y + 40)
       x.fillText(val, 486, y + 40)
     }
     t.needsUpdate = true
   }
   draw()
-  document.fonts?.load?.('700 40px Fredoka').then(() => draw(tick)).catch(() => {})
+  document.fonts?.load?.('700 40px Fredoka').then(() => draw()).catch(() => {})
   return { tex: t, draw }
 }
 
@@ -117,7 +136,8 @@ function ringTexture() {
   return c
 }
 
-export function buildPlaza(scene, fx, { shadows = true, lights = true } = {}) {
+// chestLeft(): seconds until the Lucky Chest is free again (progress.js); null = a 5 min local timer.
+export function buildPlaza(scene, fx, { shadows = true, lights = true, chestLeft = null } = {}) {
   const root = new Group()
   scene.add(root)
 
@@ -136,7 +156,7 @@ export function buildPlaza(scene, fx, { shadows = true, lights = true } = {}) {
     for (const s of [-1, 1]) put(g, new BoxGeometry(0.22, 5.6, 1.2), metal, s * 1.7, 3.1, 0.05)
     put(g, new BoxGeometry(3.7, 0.28, 1.35), metal, 0, 6.15, 0)
     put(g, new BoxGeometry(3.1, 0.2, 0.5), neon(accent, 3.2), 0, 6.42, 0.1, false)
-    const board = paintBoard(TITLES[i], accent, 3 + i * 7, 0)
+    const board = paintBoard(TITLES[i], accent, 3 + i * 7, SUBTITLES[i])
     const screen = new Mesh(
       new PlaneGeometry(2.9, 5.2),
       new MeshStandardMaterial({ map: board.tex, emissiveMap: board.tex, emissive: '#ffffff', emissiveIntensity: 0.85, roughness: 0.3, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
@@ -250,7 +270,7 @@ export function buildPlaza(scene, fx, { shadows = true, lights = true } = {}) {
   root.add(classesSign.sprite)
 
   // --- Per-frame ------------------------------------------------------------------------------
-  const chestState = { lid: 0.25, target: 0.25, pop: 0, ready: true, cooldown: 0, nextBurst: 3 }
+  const chestState = { lid: 0.25, target: 0.25, pop: 0, ready: !chestLeft || chestLeft() <= 0, cooldown: chestLeft ? chestLeft() : 0, nextBurst: 3 }
   return {
     chestPos: { x: C.x, z: C.z },
     classesPos: { x: K.x, z: K.z },
@@ -259,7 +279,7 @@ export function buildPlaza(scene, fx, { shadows = true, lights = true } = {}) {
     openChest() {
       if (!chestState.ready) return false
       chestState.ready = false
-      chestState.cooldown = 300
+      chestState.cooldown = chestLeft ? chestLeft() : 300
       chestState.pop = 1
       chestState.target = 1.15
       fx.burst(cpos[0], 2.3, cpos[2], { n: 46, speed: [3, 9], up: 4, life: [0.7, 1.5], size: [0.25, 0.6], colors: ['#ffe27a', '#ffffff', '#c58bff', '#7ee8ff'], gravity: -8, drag: 0.8 })
@@ -281,15 +301,22 @@ export function buildPlaza(scene, fx, { shadows = true, lights = true } = {}) {
           fx.burst(cpos[0], 2.4, cpos[2], { n: 14, speed: [1, 3.5], up: 2, life: [0.6, 1.2], size: [0.2, 0.45], color: '#ffe9a0', gravity: -2, drag: 1 })
         }
       } else {
-        chestState.cooldown -= dt
-        if (chestState.cooldown < 290) chestState.target = 0.12
+        chestState.cooldown = chestLeft ? chestLeft() : chestState.cooldown - dt
+        if (chestState.pop <= 0) chestState.target = 0.12
         const s = Math.max(0, Math.ceil(chestState.cooldown))
-        ready.set(`Next chest ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`, SCHEMES.cyan)
+        const hms = `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+        if (chestState.shown !== hms) {
+          chestState.shown = hms
+          ready.set(`Next chest ${hms}`, SCHEMES.cyan)
+        }
         if (chestState.cooldown <= 0) {
           chestState.ready = true
+          chestState.shown = ''
           ready.set('FREE CHEST READY!', SCHEMES.green)
         }
       }
+      chestState.pop = Math.max(0, chestState.pop - dt / 8)
+      if (chestLeft && chestState.ready && chestLeft() > 0) chestState.ready = false // opened (or loaded) elsewhere
       chestState.lid += (chestState.target - chestState.lid) * (1 - Math.exp(-10 * dt))
       hinge.rotation.x = -chestState.lid
       inside.material.color.setScalar(0.9 + Math.sin(t * 6) * 0.1).multiplyScalar(chestState.ready ? 2 : 0.4)
@@ -297,13 +324,10 @@ export function buildPlaza(scene, fx, { shadows = true, lights = true } = {}) {
         k.scan.position.y = 0.55 + ((t * 0.6 + k.g.position.z * 0.1) % 1) * 5.1
         k.scan.material.opacity = 0.18
       }
-      // numbers tick up on one row now and then (cheap canvas redraw, staggered)
-      if (Math.floor(t * 0.5) !== kiosks.tickAt) {
-        kiosks.tickAt = Math.floor(t * 0.5)
-        const k = kiosks[kiosks.tickAt % kiosks.length]
-        k.k += 1 + Math.floor(Math.random() * 5)
-        k.board.draw(k.k)
-      }
+    },
+    // Repaints kiosk i (0..2) with [{ name, value, me, rank? }].
+    setBoard(i, rows) {
+      kiosks[i]?.board.draw(rows)
     },
   }
 }

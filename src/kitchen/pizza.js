@@ -81,8 +81,17 @@ const RAW_CRUST = new Color('#efcb8a')
 const BAKED_CRUST = new Color('#cf8236')
 const RAW_SHRED = new Color('#ffe98f')
 const BAKED_SHRED = new Color('#ffbf2e')
+const BURNT = new Color('#2a1408')
 const o3 = new Object3D()
 const tmpC = { x: 0, z: 0 }
+
+// One shared topping material per recipe (pepperoni keeps models.js's own).
+const recipeMats = new Map()
+function recipeMaterial(r) {
+  if (r.id === 'toppings') return materials().pepperoni
+  if (!recipeMats.has(r.id)) recipeMats.set(r.id, new MeshStandardMaterial({ color: r.color, roughness: 0.55, emissive: r.glow ? r.color : '#000000', emissiveIntensity: r.glow ? 0.9 : 0 }))
+  return recipeMats.get(r.id)
+}
 
 export class PizzaItem {
   constructor(golden = false, toppings = false) {
@@ -90,6 +99,11 @@ export class PizzaItem {
     const g = geos()
     this.golden = golden
     this.toppings = toppings
+    // quality (index.js starsOf): seconds of hand prep, the oven pull score, burnt, made by the line
+    this.prepTime = 0
+    this.bakeScore = null
+    this.burnt = false
+    this.machine = false
     this.stage = 'dough'
     this.obj = new Group()
     this.obj.userData.pizza = this
@@ -137,8 +151,10 @@ export class PizzaItem {
     this.peps = new Group()
     const rand = mulberry32(golden ? 9 : 3)
     const spots = [[0, 0], [0.19, 0.06], [-0.17, 0.12], [0.06, -0.2], [-0.13, -0.15], [0.1, 0.22], [-0.26, -0.02], [0.24, -0.14], [-0.04, 0.3], [0.27, 0.12]]
+    // `toppings`: false, true (pepperoni) or a KITCHEN.recipes entry (its colour, maybe glowing)
+    const topMat = toppings && typeof toppings === 'object' ? recipeMaterial(toppings) : m.pepperoni
     for (const [x, z] of spots) {
-      const p = new Mesh(g.pep, m.pepperoni)
+      const p = new Mesh(g.pep, topMat)
       p.position.set(x + (rand() - 0.5) * 0.03, BED_Y + 0.022, z + (rand() - 0.5) * 0.03)
       p.rotation.y = rand() * 6
       p.castShadow = true
@@ -485,6 +501,14 @@ export class PizzaItem {
   }
 
   // --- Baking --------------------------------------------------------------------------------------------
+  // Left in the oven after the ding: k 0..1 darkens the crust and cheese toward burnt.
+  overbake(k) {
+    k = Math.max(0, Math.min(1, k))
+    this.crustMat.color.copy(BAKED_CRUST).lerp(BURNT, k)
+    if (this.golden) this.crustMat.emissiveIntensity = 0.7 * (1 - k)
+    this.meltMat.color.setScalar(1 - k * 0.7)
+    this.shredMat.color.copy(BAKED_SHRED).lerp(BURNT, k * 0.8)
+  }
   bake(k) {
     k = Math.max(0, Math.min(1, k))
     if (!this.golden) this.crustMat.color.copy(RAW_CRUST).lerp(BAKED_CRUST, Math.min(1, k * 1.15))

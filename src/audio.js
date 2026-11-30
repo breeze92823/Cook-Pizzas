@@ -321,6 +321,17 @@ export const sfx = {
     tone({ type: 'sine', f: 3136, dur: 0.6, vol: 0.07 })
     tone({ type: 'sine', f: 1568, dur: 1.0, vol: 0.18, delay: 0.32 })
   },
+  // A small crowd cheering (VIP served, team goal): voice-band noise swells + a whistle.
+  cheer() {
+    for (let i = 0; i < 6; i++) noise({ type: 'bandpass', f: 600 + Math.random() * 900, q: 1.4, dur: 0.9 + Math.random() * 0.6, vol: 0.12, attack: 0.15, delay: i * 0.05 })
+    tone({ type: 'sine', f: 1800, to: 2600, dur: 0.35, vol: 0.08, delay: 0.25 })
+    tone({ type: 'sine', f: 2200, to: 1500, dur: 0.3, vol: 0.07, delay: 0.62 })
+  },
+  // High five: a crisp slap.
+  slap() {
+    noise({ type: 'highpass', f: 1500, dur: 0.08, vol: 0.4 })
+    tone({ type: 'triangle', f: 880, to: 1320, dur: 0.15, vol: 0.12, delay: 0.04 })
+  },
   // Cash register cha-ching.
   cash() {
     noise({ type: 'bandpass', f: 2500, q: 4, dur: 0.06, vol: 0.25 })

@@ -133,12 +133,16 @@ export function createCustomers(root, room, hooks = {}) {
     g.add(char)
     root.add(g)
     const name = NAMES[nameIdx++ % NAMES.length]
-    const tag = nameTag(name, vip ? 'VIP CUSTOMER' : 'CUSTOMER')
-    tag.position.y = vip ? 2.4 : 2.2
+    // type + order (index.js makeCustomer): { kind, order, title, text, patience, scale }
+    const info = hooks.makeCustomer?.(name, vip, anomaly) ?? { kind: 'normal', order: null, title: vip ? 'VIP CUSTOMER' : 'CUSTOMER', text: '', patience: 0, scale: 1 }
+    if (info.scale !== 1) char.scale.multiplyScalar(info.scale)
+    const tag = nameTag(name, anomaly ? 'CUSTOMER' : info.title)
+    tag.position.y = (vip ? 2.4 : 2.2) * (info.scale < 1 ? 0.8 : 1)
     tag.scale.multiplyScalar(0.7)
     g.add(tag)
-    const bubble = new Sprite(new SpriteMaterial({ map: wantTex, transparent: true, depthWrite: false }))
-    bubble.scale.set(1.2, 0.45, 1)
+    const bubble = new Sprite(new SpriteMaterial({ map: info.text ? bubbleTexture(info.text) : wantTex, transparent: true, depthWrite: false }))
+    if (info.text) bubble.scale.set(2.2, 0.82, 1)
+    else bubble.scale.set(1.2, 0.45, 1)
     bubble.position.y = tag.position.y + 0.55
     bubble.visible = false
     g.add(bubble)
@@ -170,6 +174,10 @@ export function createCustomers(root, room, hooks = {}) {
       pop: 0,
       anomaly: !!anomaly,
       tutorial: !!anomaly?.tutorial,
+      kind: anomaly ? 'anomaly' : info.kind,
+      order: anomaly ? null : info.order,
+      patience: info.patience,
+      flickT: 1 + Math.random() * 2,
       weird,
       waitT: 0,
       twitch: 0,
@@ -372,12 +380,27 @@ export function createCustomers(root, room, hooks = {}) {
     handAt(c, out) {
       return out.set(c.x + Math.sin(c.yaw) * 0.4, 1.16, c.z + Math.cos(c.yaw) * 0.4)
     },
-    serve(c) {
+    // A customer who gave up: walks out without a pizza, grumbling.
+    leaveAngry(c, text) {
+      c.state = 'happy'
+      c.t = 0
+      c.box.visible = false
+      c.spot.who = null
+      if (c.bubble.material.map !== wantTex) c.bubble.material.map.dispose()
+      c.bubble.material.map = bubbleTexture(text)
+      c.bubble.scale.set(2.4, 0.9, 1)
+      c.bubble.visible = true
+      c.pop = 0
+      sfx.error()
+    },
+    // line: their reaction (stars, a wrong order, the critic), else a random thank-you
+    serve(c, line = null) {
       c.state = 'happy'
       c.t = 0
       c.box.visible = true
       c.spot.who = null
-      c.bubble.material.map = bubbleTexture(THANKS[Math.floor(Math.random() * THANKS.length)])
+      if (c.bubble.material.map !== wantTex) c.bubble.material.map.dispose()
+      c.bubble.material.map = bubbleTexture(line || THANKS[Math.floor(Math.random() * THANKS.length)])
       c.bubble.scale.set(2.4, 0.9, 1)
       c.bubble.visible = true
       c.pop = 0
@@ -389,7 +412,7 @@ export function createCustomers(root, room, hooks = {}) {
       if (!closed) {
         timer -= dt
         if (timer <= 0) {
-          timer = C.every[0] + Math.random() * (C.every[1] - C.every[0])
+          timer = (C.every[0] + Math.random() * (C.every[1] - C.every[0])) / (hooks.rate?.() ?? 1)
           if (anomalyQueued) {
             if (spawn(false, anomalyQueued)) anomalyQueued = null
           } else if (vipQueued > 0) spawn(true) && vipQueued--
@@ -420,6 +443,18 @@ export function createCustomers(root, room, hooks = {}) {
         } else if (c.state === 'wait') {
           c.yaw += Math.atan2(Math.sin(Math.PI - c.yaw), Math.cos(Math.PI - c.yaw)) * Math.min(1, dt * 6)
           c.waitT += dt
+          // a kid gives up after their patience runs out
+          if (c.patience && !c.anomaly && c.waitT > c.patience) {
+            api.leaveAngry(c, 'Too slow!')
+            hooks.onLeft?.(c)
+            continue
+          }
+          // anomalies' name tags flicker now and then (a tell)
+          if (c.anomaly && !c.tutorial) {
+            c.flickT -= dt
+            c.tag.visible = c.flickT > 0 || c.flickT < -0.12
+            if (c.flickT < -0.12) c.flickT = 1.2 + Math.random() * 2.5
+          }
           // an anomaly (not the tutorial one) left alone too long gets you
           if (c.anomaly && !c.tutorial && c.waitT > K.anomaly.patience) {
             hooks.onGotYou?.(c)

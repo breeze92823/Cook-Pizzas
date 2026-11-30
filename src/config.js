@@ -28,11 +28,14 @@ export const LOBBY = {
 export const SPAWN = { x: 0, y: 0.05, z: 22 }
 
 // --- Multiplayer (src/net/, server: ../Cook-Pizzas-backend) -------------------------------------
-// Up to `maxPlayers` (you included) share one server room: the lobby and the kitchen. Keep
-// roomName / maxPlayers / pad rules in step with the backend's src/constants.ts.
+// A shared lobby room (up to `lobbyMax` players) where teams form on the pads; each team then gets
+// its own private kitchen room with one seat per member (up to `teamMax`, you included). Keep the
+// room names / sizes / pad rules in step with the backend's src/constants.ts.
 export const NET = {
-  roomName: 'pizzeria',
-  maxPlayers: 4,
+  lobbyRoom: 'lobby',
+  kitchenRoom: 'kitchen',
+  lobbyMax: 20,
+  teamMax: 4,
   // Local dev only: a direct server URL (ws://localhost:2567) instead of the Bloxity matchmaker.
   devServerUrl: import.meta.env.DEV ? import.meta.env.VITE_SERVER_URL || '' : '',
   poseHz: 10, // pose messages per second (only sent when something changed)
@@ -67,7 +70,7 @@ export const KITCHEN = {
   oven: { x: 12.6, z: -11.2 },
   counter: { x0: -4, x1: 8, z: 6, top: 1.08, sell: [2, 4.9] }, // pass-through window to the front
   queue: [[-1.6, 7.6], [2, 7.6], [5.6, 7.6]], // where customers wait (front side)
-  bell: { x: -3.3, price: 250, mult: 5, cooldown: 45 }, // VIP bell on the counter: next customer pays 5x
+  bell: { x: -3.3, price: 250, mult: 5, cooldown: 45, autoReserve: 4 }, // VIP bell on the counter: next customer pays 5x (VIP Sign rings it while you hold autoReserve x its price)
   board: { x: -15.86, z: 1.6 }, // upgrades board on the west wall
   // The conveyor line (conveyor.js): a feeder in the dough room drops dough on the belt (and the
   // player can place dough at `load`); it runs through the dough room's east wall (`wall`) under
@@ -92,15 +95,35 @@ export const KITCHEN = {
   // Prep mode (prep.js): how much work each step takes.
   prepWork: { sauceDone: 0.86, cheeseDone: 0.8, cheeseMin: 260, pourRate: 110 },
   streak: { step: 0.1, max: 2, window: 60 }, // +step per sale in a row within `window` s
+  // Pizza quality (index.js starsOf): half prep speed (hand-made: parPrep s = full marks, slowPrep s
+  // = none; conveyor-made = machinePrep), half bake timing: pull it in the first `perfect` s after the
+  // ding = perfect, up to `overdone` s = over-baked, later it burns (auto-pulled, burntMult price).
+  // score >= stars[1] = 3 stars, >= stars[0] = 2, else 1; tips[] multiplies the price by stars.
+  quality: { parPrep: 18, slowPrep: 50, machinePrep: 0.6, perfect: 3, overdone: 9, overBake: 0.55, burntMult: 0.5, stars: [0.45, 0.8], tips: [1, 1.25, 1.6] },
+  // Orders: a customer asks for one of the recipes you can make (the recipe picker on the HUD).
+  orders: { right: 1.2, wrong: 0.75 },
+  // Customer types. kid: leaves after `patience` s; critic: only from minDay, pays `mult` x for a
+  // pizza with needStars stars, `miss` x otherwise; regular: a name served `after` times tips more.
+  customerTypes: {
+    kid: { chance: 0.15, patience: 45, tip: 1.3, scale: 0.72 },
+    critic: { chance: 0.07, minDay: 3, mult: 3, needStars: 3, miss: 0.5 },
+    regular: { after: 3, tip: 1.15 },
+  },
+  // Pizzeria rating (1..5 stars): each served pizza nudges it toward its stars (weight); a kid who
+  // leaves counts as 1 star. It scales the customer arrival rate from rateAt1 to rateAt5.
+  rating: { start: 3, weight: 0.08, rateAt1: 0.75, rateAt5: 1.3 },
   dig: 0.5, // s to dig a dough ball out without the scoop
   reach: 3.3, // m to use something
   magnetReach: 11,
   autoReturn: 5, // m: a finished item flies back to empty hands within this range
   refill: 5, // s before a grabbed pile ball is replaced from the chute
   clock: { start: 8 * 60, end: 24 * 60, minutesPerSecond: 2.5 }, // in-game minutes per real second (midnight = next day)
-  goal: (day) => ({ count: day * 2, reward: day * 300 }), // daily "sell N pizzas" quest
+  // Daily goal (index.js goalOf): one per in-game day, its kind rotates (sell / earn / streak /
+  // catch). `reward` x day in $, plus PROGRESS.goalWins Wins. Counts are capped so a goal always
+  // fits in one day's customers.
+  goals: { reward: 300, sellCap: 24, earnPerDay: 450, streakCap: 10, catchCap: 4 },
   cashMult: { step: 0.25, every: 150, max: 2.5 }, // +step every `every` s of play
-  customers: { first: 0.5, every: [7, 14], walk: 3 },
+  customers: { first: 0.5, every: [7, 14], walk: 3 }, // `every` is divided by the customer-rate perks
   maxDropped: 6,
   // Anomalies (anomaly.js): fake customers caught with the free shotgun. The first one after your
   // first sale is the tutorial (never attacks). Later ones are a `chance` share of customers.
@@ -124,16 +147,191 @@ export const KITCHEN = {
     watcher: { open: 1.6, dur: 13, drain: 0.34, refill: 0.2, cone: 0.9, pull: 0.32 },
     down: 20, // s on the floor before you bleed out
     safe: 4, // s of grace after getting back up
-    revive: { packCount: 3, packPrice: 1200, passPrice: 7500 },
+    // Bleeding out keeps `keep` of your cash (`safeKeep` with the Cash Safe); day + multiplier reset.
+    keep: 0.5,
+    safeKeep: 0.85,
+    // Every `every`-th night is a BLOOD MOON: events come `gap` x as often, dawn pays `reward` x.
+    bloodMoon: { every: 5, gap: 0.6, reward: 3 },
+    // Night gear (kitchen shop): Door Lock = more seconds to hide from the Faceless; Generator =
+    // brighter nights + the Watcher drains slower; Flashlight = the Shadow needs longer to notice you.
+    gear: { lockWarn: 6, generatorLights: 0.7, watcherDrain: 0.6, flashlightGrace: 2 },
+    // 1 free revive a night; the pass adds `passFree` more every night (never infinite).
+    revive: { packCount: 3, packPrice: 1200, passPrice: 7500, passFree: 1 },
   },
+  // Kitchen shop, in price order. `rate` = more customers (adds to the arrival rate).
   upgrades: [
     { id: 'scoop', name: 'Dough Scoop', price: 400, desc: 'Grab dough instantly' },
     { id: 'magnet', name: 'Dough Magnet', price: 1500, desc: 'Pull dough to you from across the room' },
+    { id: 'sign', name: 'Neon Sign', price: 2000, desc: 'Customers come 25% more often', rate: 0.25 },
     { id: 'vacuum', name: 'Dough Vacuum', price: 4000, desc: 'Rolling, sauce and cheese go 50% faster, oven too' },
-    { id: 'toppings', name: 'Pepperoni Pack', price: 2500, desc: '+$30 per pizza, pepperoni on top' },
+    { id: 'safe', name: 'Cash Safe', price: 8000, desc: 'Keep 85% of your cash if the night gets you (instead of 50%)' },
+    { id: 'ads', name: 'Billboard Ad', price: 12000, desc: 'Customers come 25% more often', rate: 0.25 },
+    { id: 'autobell', name: 'VIP Sign', price: 15000, desc: 'Rings the VIP bell for you whenever it is ready' },
     { id: 'mixer', name: 'Golden Mixer', price: 25000, desc: '2x cash for every pizza' },
+    { id: 'manager', name: 'Hire a Manager', price: 30000, desc: 'Earns cash while you are away (up to 4 hours)' },
+    // night gear (listed under NIGHT GEAR in the shop)
+    { id: 'lock', name: 'Door Lock', price: 6000, desc: '+6 s to hide when the Faceless knocks', night: true },
+    { id: 'generator', name: 'Backup Generator', price: 10000, desc: 'Brighter nights, and the Watcher drains you slower', night: true },
+    { id: 'flashlight', name: 'Flashlight', price: 14000, desc: 'The Shadow takes twice as long to notice you', night: true },
+  ],
+  // Recipes (toppings), bought in order; the best one you own goes on every pizza. `toppings` keeps
+  // its old id so existing saves still own the Pepperoni Pack. `night` = survive that night first.
+  recipes: [
+    { id: 'toppings', name: 'Pepperoni Pack', price: 2500, bonus: 30, color: '#b8281a', desc: '+$30 per pizza, pepperoni on top' },
+    { id: 'mushroom', name: 'Mushroom Pizza', price: 9000, bonus: 70, color: '#cbb48e', desc: '+$70 per pizza, mushrooms on top' },
+    { id: 'bbq', name: 'BBQ Chicken', price: 20000, bonus: 130, color: '#7a3a12', desc: '+$130 per pizza, BBQ chicken on top' },
+    { id: 'midnight', name: 'Midnight Pizza', price: 40000, bonus: 250, color: '#8a3cff', glow: true, night: 5, desc: '+$250 per pizza, glowing toppings' },
   ],
 }
+
+// --- Progression (progress.js): the one save behind every screen ---------------------------------------
+// Wins are the lobby currency (shop perks, classes, weekly item), earned by playing: a share of every
+// $ earned in the kitchen, nights, daily goals, the daily streak and the Lucky Chest. Gems are never
+// used anywhere (see ../CLAUDE.md). Saved to localStorage and, when signed in, to the game server.
+export const PROGRESS = {
+  saveKey: 'cookpizzas.profile',
+  saveEvery: 10, // s between server saves (only when changed), plus on tab hide
+  startWins: 1000,
+  winsPerCash: 0.01, // 1 Win per $100 earned in the kitchen
+  nightWins: 25, // x night number, at dawn after surviving
+  goalWins: 40, // x day, on a daily goal
+  // Daily streak: claim once a calendar day; a missed day starts again at Day 1; after Day 7 the
+  // cycle repeats. boost = s of 2x cash in the kitchen.
+  streak: [{ wins: 250 }, { wins: 500 }, { wins: 750, revives: 1 }, { wins: 1000 }, { wins: 1250 }, { wins: 1500, revives: 2 }, { wins: 2500, boost: 600 }],
+  // Lucky Chest: free every `cooldown` s; one weighted roll.
+  chest: { cooldown: 4 * 3600, rolls: [{ w: 55, wins: [150, 350] }, { w: 27, wins: [400, 800] }, { w: 10, revives: 1 }, { w: 8, boost: 300 }] },
+  boostMult: 2,
+  // Rebirth: needs the Golden Mixer and price = base + step x rebirths in $. Resets cash, day and the
+  // kitchen upgrades + recipes (the conveyor line, revives and Wins stay); every rebirth adds
+  // cashBonus to all kitchen cash forever and pays wins x (rebirths + 1) Wins.
+  rebirth: { base: 100000, step: 100000, cashBonus: 0.25, wins: 1000 },
+  // Surviving these nights unlocks a title for your name tag (+Wins).
+  nightTitles: [
+    { night: 3, title: 'Night Owl', wins: 300 },
+    { night: 5, title: 'Brave Chef', wins: 600 },
+    { night: 10, title: 'Night Shift Hero', wins: 1500 },
+    { night: 15, title: 'Fearless', wins: 2500 },
+    { night: 20, title: 'Night Legend', wins: 5000 },
+  ],
+  teamBonus: 0.1, // +10% kitchen cash per other chef in the kitchen with you
+  friendBonus: 0.2, // +20% kitchen cash while a Bloxity friend is in the kitchen with you
+  // Manager (kitchen upgrade): pays `share` of your average $ per minute of play for the time you
+  // were away (at least minAway s, at most capHours).
+  manager: { share: 0.25, capHours: 4, minAway: 120 },
+  // First-time tutorial: after the first sale the guide points at the first upgrade; buying it pays this.
+  tutorialReward: { cash: 150, wins: 200 },
+}
+
+// Achievements (lobby BOOK panel): `key` is a lifetime counter in progress.js P.counts (or a profile
+// value: rebirths / streakBest); reaching `goal` pays `wins` once and shows a toast.
+export const ACHIEVEMENTS = [
+  { id: 'first-sale', name: 'Open for Business', desc: 'Sell your first pizza', key: 'sold', goal: 1, wins: 100 },
+  { id: 'sold-100', name: 'Pizza Pro', desc: 'Sell 100 pizzas', key: 'sold', goal: 100, wins: 500 },
+  { id: 'sold-1000', name: 'Pizza Empire', desc: 'Sell 1,000 pizzas', key: 'sold', goal: 1000, wins: 3000 },
+  { id: 'perfect', name: 'Perfectionist', desc: 'Sell a 3-star pizza', key: 'perfect', goal: 1, wins: 200 },
+  { id: 'perfect-50', name: 'Master Chef', desc: 'Sell 50 3-star pizzas', key: 'perfect', goal: 50, wins: 1500 },
+  { id: 'golden', name: 'Midas Touch', desc: 'Sell a golden pizza', key: 'golden', goal: 1, wins: 200 },
+  { id: 'critic', name: 'Five Stars', desc: 'Impress a food critic', key: 'critics', goal: 1, wins: 400 },
+  { id: 'vip-25', name: 'VIP Lounge', desc: 'Serve 25 VIPs', key: 'vips', goal: 25, wins: 800 },
+  { id: 'anomaly', name: 'Not a Customer', desc: 'Catch an anomaly', key: 'anomalies', goal: 1, wins: 150 },
+  { id: 'headshot', name: 'Sharpshooter', desc: 'Headshot an anomaly', key: 'headshots', goal: 1, wins: 300 },
+  { id: 'clean-night', name: 'Untouchable', desc: 'Survive a night without being caught', key: 'cleanNights', goal: 1, wins: 300 },
+  { id: 'blood-moon', name: 'Blood Moon Survivor', desc: 'Survive a Blood Moon', key: 'bloodMoons', goal: 1, wins: 1000 },
+  { id: 'rebirth', name: 'Born Again', desc: 'Rebirth once', key: 'rebirths', goal: 1, wins: 1000 },
+  { id: 'streak-7', name: 'Regular Visitor', desc: 'Reach Day 7 of the daily streak', key: 'streakBest', goal: 7, wins: 800 },
+  { id: 'team', name: 'Team Player', desc: 'Finish a team goal', key: 'teamGoals', goal: 1, wins: 500 },
+]
+
+// Collection book: each page fills as you meet its entries; a full page pays `wins` once.
+export const BOOK = [
+  { id: 'recipes', name: 'Recipes', wins: 800, entries: [['plain', '🧀', 'Cheese'], ['toppings', '🍕', 'Pepperoni'], ['mushroom', '🍄', 'Mushroom'], ['bbq', '🍗', 'BBQ Chicken'], ['midnight', '🌙', 'Midnight']] },
+  { id: 'customers', name: 'Customers', wins: 1000, entries: [['normal', '🙂', 'Customer'], ['kid', '🧒', 'Kid'], ['regular', '😄', 'Regular'], ['vip', '💎', 'VIP'], ['critic', '🧐', 'Food Critic'], ['anomaly', '👁️', 'Anomaly']] },
+  { id: 'night', name: 'The Night', wins: 1500, entries: [['shadow', '🌑', 'The Shadow'], ['faceless', '🚪', 'The Faceless'], ['watcher', '👁', 'The Watcher'], ['bloodmoon', '🩸', 'Blood Moon']] },
+  { id: 'kitchen', name: 'Kitchen Feats', wins: 600, entries: [['golden', '✨', 'Golden Pizza'], ['perfect', '⭐', '3-Star Pizza'], ['burnt', '🔥', 'Burnt Pizza'], ['headshot', '🎯', 'Headshot']] },
+]
+
+// Weekly quests: six drawn from `pool` each week (Monday 00:00 UTC); each counts a P.counts key from
+// the week's start and pays its reward when claimed.
+export const QUESTS = {
+  perWeek: 6,
+  pool: [
+    { id: 'sell', text: 'Sell 120 pizzas', key: 'sold', n: 120, reward: { wins: 600 } },
+    { id: 'perfect', text: 'Sell 25 3-star pizzas', key: 'perfect', n: 25, reward: { wins: 700 } },
+    { id: 'golden', text: 'Sell 4 golden pizzas', key: 'golden', n: 4, reward: { wins: 500 } },
+    { id: 'critic', text: 'Impress 3 food critics', key: 'critics', n: 3, reward: { wins: 800 } },
+    { id: 'anomaly', text: 'Catch 6 anomalies', key: 'anomalies', n: 6, reward: { wins: 600 } },
+    { id: 'nights', text: 'Survive 4 nights', key: 'nights', n: 4, reward: { revives: 2 } },
+    { id: 'vips', text: 'Serve 10 VIPs', key: 'vips', n: 10, reward: { boost: 900 } },
+    { id: 'orders', text: 'Get 40 orders right', key: 'orders', n: 40, reward: { wins: 600 } },
+    { id: 'kids', text: 'Serve 8 kids in time', key: 'kids', n: 8, reward: { wins: 500 } },
+    { id: 'chests', text: 'Open 3 Lucky Chests', key: 'chests', n: 3, reward: { wins: 400 } },
+  ],
+  // all six done in one week: this on top
+  bonus: { wins: 2500, boost: 1800 },
+}
+
+// Seasonal events (local calendar month, 0 = January): a limited recipe and a lobby look.
+// `?season=<id>` in the URL forces one (testing).
+export const SEASONS = [
+  { id: 'halloween', months: [9], name: 'SPOOKY SEASON', color: '#ff7a1a', recipe: { id: 'pumpkin', name: 'Pumpkin Pizza', price: 15000, bonus: 110, color: '#ff8a1a', glow: true, desc: 'Limited: +$110 per pizza, glowing pumpkin' } },
+  { id: 'winter', months: [11, 0], name: 'WINTER FEST', color: '#9fe6ff', snow: true, recipe: { id: 'holiday', name: 'Holiday Pizza', price: 15000, bonus: 110, color: '#2fbf46', desc: 'Limited: +$110 per pizza, festive greens' } },
+]
+
+// Cosmetics (lobby shop, Wins): a hat on your character, the kitchen theme and the pizza box
+// colour. Teammates see your hat; the kitchen and boxes are drawn in your own kitchen.
+export const COSMETICS = {
+  hat: [
+    { id: '', em: '🚫', name: 'No Hat', price: 0 },
+    { id: 'chef', em: '👨‍🍳', name: 'Chef Hat', price: 1200, color: '#ffffff' },
+    { id: 'party', em: '🥳', name: 'Party Hat', price: 2000, color: '#ff4fd8' },
+    { id: 'crown', em: '👑', name: 'Gold Crown', price: 6000, color: '#ffcc33' },
+  ],
+  theme: [
+    { id: '', em: '🏠', name: 'Classic', price: 0 },
+    { id: 'italian', em: '🇮🇹', name: 'Italian', price: 3000, wall: '#f3e2c4', trim: '#2f8a3a', counter: '#c8302a' },
+    { id: 'neon', em: '🌈', name: 'Neon Diner', price: 4000, wall: '#2a2350', trim: '#ff4fd8', counter: '#18c8ff' },
+    { id: 'haunted', em: '🕸️', name: 'Haunted', price: 5000, wall: '#5a5866', trim: '#3a1a40', counter: '#6a2a7a' },
+  ],
+  box: [
+    { id: '', em: '📦', name: 'Cardboard', price: 0 },
+    { id: 'red', em: '🟥', name: 'Classic Red', price: 1500, color: '#d8342c' },
+    { id: 'gold', em: '🟨', name: 'Gold Box', price: 2500, color: '#ffcc33' },
+  ],
+}
+// Classes (lobby Classes post): bought with Wins, one equipped; each has a real perk.
+export const CLASSES = [
+  { id: 'Deliverer', em: '🛵', cost: 0, perk: 'Walk 10% faster', speed: 1.1 },
+  { id: 'Chef', em: '👨‍🍳', cost: 1500, perk: 'Prep and bake 15% faster', work: 1.15 },
+  { id: 'Pizza Guy', em: '🍕', cost: 3000, perk: '+10% cash per pizza', cash: 1.1 },
+  { id: 'The Boss', em: '👑', cost: 12000, perk: 'VIPs pay 7x, VIP bell 15s faster', vip: 2, bellCd: 15 },
+]
+// Lobby shop (Wins only). Every item does something; owned forever.
+// Perk keys: cash (x pizza price), flat (+$ per pizza), oven (x bake speed), rate (+customer rate),
+// golden (x golden dough chance), vip (+VIP multiplier), freeRevives (+free revives per night),
+// trail (sparkle trail behind you).
+export const SHOP_ITEMS = [
+  { id: 'hat-chef', em: '👨‍🍳', name: 'Golden Chef Hat', price: 1800, desc: '+10% cash per pizza', cash: 1.1 },
+  { id: 'trail-sparks', em: '✨', name: 'Spark Trail', price: 2400, desc: 'Golden sparkles follow you', trail: true },
+  { id: 'pizza-cutter', em: '🍕', name: 'Mega Cutter', price: 2900, desc: '+$15 on every pizza', flat: 15 },
+  { id: 'oven-pro', em: '🔥', name: 'Pro Oven', price: 3600, desc: 'Your oven bakes 30% faster', oven: 1.3 },
+  { id: 'scooter', em: '🛵', name: 'Delivery Scooter', price: 5200, desc: 'Customers come 15% more often', rate: 0.15 },
+]
+// The LIMITED TIME offer: one item per week (Monday 00:00 UTC), priced in Wins, owned forever.
+export const WEEKLY_ITEMS = [
+  { id: 'gold-peel', em: '🥇', name: 'Golden Peel', price: 6500, tag: '2x', desc: 'Double the golden dough chance', golden: 2 },
+  { id: 'vip-card', em: '💳', name: 'VIP Card', price: 7500, tag: '+1x', desc: 'VIP customers pay 1x more', vip: 1 },
+  { id: 'lucky-apron', em: '🍀', name: 'Lucky Apron', price: 8500, tag: '+1', desc: '+1 free revive every night', freeRevives: 1 },
+  { id: 'rocket-oven', em: '🚀', name: 'Rocket Oven', price: 9500, tag: '2x', desc: 'Your oven bakes twice as fast', oven: 2 },
+]
+// Bloxity hosted leaderboards (declared with leaderboard.define, the backend reports the scores
+// from saves: keep in step with the backend's src/leaderboards.ts). The plaza kiosks show the
+// first three.
+export const LEADERBOARDS = [
+  { id: 'sold', label: 'Pizzas Sold', order: 'desc', mode: 'sum', format: 'compact', reset: 'weekly' },
+  { id: 'bestnight', label: 'Best Night', order: 'desc', mode: 'best', format: 'number', reset: 'none' },
+  { id: 'rebirths', label: 'Rebirths', order: 'desc', mode: 'best', format: 'number', reset: 'none' },
+  { id: 'earned', label: 'Cash Earned', order: 'desc', mode: 'sum', format: 'compact', reset: 'weekly' },
+]
 export const SPAWN_FACING = Math.PI // yaw the character faces on spawn (PI = toward -Z)
 
 // --- Traffic (lobby/traffic.js) --------------------------------------------------
@@ -300,6 +498,8 @@ export const SETTINGS = {
   camera_sensitivity: { def: '1', type: 'number', min: 0.1, max: 5 },
   show_fps: { def: 'false', type: 'bool' },
   fullscreen: { def: 'false', type: 'bool' },
+  // Night jumpscares: Full, Mild (no screech, softer camera) or Off (straight to "down").
+  jumpscares: { def: 'Full', type: 'enum', values: ['Full', 'Mild', 'Off'] },
 }
 
 // The base rig, measured from player.glb: origin at the feet, 6.4 units tall at bind pose.

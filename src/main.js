@@ -1,5 +1,5 @@
 import { ACESFilmicToneMapping, Clock, Group, PCFSoftShadowMap, PerspectiveCamera, Scene, SRGBColorSpace, Vector3, WebGLRenderer } from 'three'
-import { CAMERA, graphicsPreset, KITCHEN, LOBBY, NET, RENDER, SPAWN, SPAWN_FACING, TIME_OF_DAY, TRAFFIC } from './config.js'
+import { CAMERA, graphicsPreset, KITCHEN, LEADERBOARDS, LOBBY, NET, RENDER, SPAWN, SPAWN_FACING, TIME_OF_DAY, TRAFFIC } from './config.js'
 import * as bloxity from './bloxity.js'
 import { install as installInput, isLocked, onKey } from './input.js'
 import { installTouch } from './touch.js'
@@ -23,6 +23,8 @@ import { createNet } from './net/net.js'
 import { createRemotePlayers } from './net/remotePlayers.js'
 import { createPads } from './net/pads.js'
 import { createPadPanel } from './ui/padPanel.js'
+import * as progress from './progress.js'
+import { dressHat } from './hats.js'
 
 // Boot order: Bloxity SDK -> renderer -> Rapier (async wasm) -> ground + sky + lighting,
 // player body -> avatar (async, swaps in when ready) -> loop. The SDK is optional at every step.
@@ -84,6 +86,20 @@ lighting.setNight(true) // the lobby is a night scene (N toggles day)
 bloxity.loadingStep('Building the lobby')
 const lobbyFrom = scene.children.length
 const lobby = buildLobby(scene, preset)
+// Seasonal event look (config.js SEASONS): snow around you in winter, drifting embers at Halloween.
+{
+  const ss = progress.season()
+  if (ss?.snow)
+    lobby.fx.every(45, (f) => {
+      const p = player.position
+      f.soft.emit({ pos: [p.x + f.rnd(-30, 30), 18, p.z + f.rnd(-30, 30)], vel: [f.rnd(-0.4, 0.4), -1.6, f.rnd(-0.4, 0.4)], life: 11, size: f.rnd(0.08, 0.16), color: '#ffffff', alpha: 0.9, gravity: 0 })
+    })
+  else if (ss)
+    lobby.fx.every(18, (f) => {
+      const p = player.position
+      f.glow.emit({ pos: [p.x + f.rnd(-25, 25), f.rnd(0.3, 2), p.z + f.rnd(-25, 25)], vel: [f.rnd(-0.3, 0.3), f.rnd(0.4, 1), f.rnd(-0.3, 0.3)], life: f.rnd(2, 4), size: f.rnd(0.12, 0.25), color: ss.color, twinkle: 6 })
+    })
+}
 const lobbyObjects = scene.children.slice(lobbyFrom) // hidden while the player is in the kitchen
 scene.add(camera) // first-person hands / held items ride on the camera
 createPlayerBody()
@@ -97,7 +113,7 @@ installAudio()
 const playerGroup = new Group()
 playerGroup.rotation.order = 'YXZ' // yaw first, then the tumble when a car hits
 scene.add(playerGroup)
-let roleTitle = 'DELIVERER'
+let roleTitle = progress.tagTitle() // class or night title, with a star per rebirth
 let tag = null
 function setTag() {
   if (tag) playerGroup.remove(tag)
@@ -117,6 +133,7 @@ function setAvatar(next) {
   avatar = next
   playerGroup.add(avatar)
   animator = makeAnimator(avatar)
+  dressHat(avatar, progress.P.cosm.hat)
 }
 
 setAvatar(buildDefaultCharacter()) // visible immediately; replaced once the rig loads
@@ -154,16 +171,28 @@ bloxity.onProportionsChanged(() => {
 bloxity.onRespawnRequest(() => respawnHere())
 
 // --- HUD, hit reaction, interaction ------------------------------------------------------------
+// The name tag title and the class's walk speed follow the profile (classes, titles, rebirths).
+function applyProfile() {
+  player.speedMult = progress.perks().speed
+  const next = progress.tagTitle()
+  if (next === roleTitle) return
+  roleTitle = next
+  setTag()
+  net.send('title', { title: roleTitle })
+}
 const hud = createHud({
   onPlay() {
-    enterKitchen()
+    playSolo()
   },
-  onRole(role) {
-    roleTitle = role.toUpperCase()
-    setTag()
-    net.send('title', { title: roleTitle })
+  onRole: () => applyProfile(),
+  // a hat / kitchen theme / box was bought or equipped
+  onCosm() {
+    dressHat(avatar, progress.P.cosm.hat)
+    net.send('hat', { hat: progress.P.cosm.hat })
+    kitchen.applyCosmetics()
   },
 })
+player.speedMult = progress.perks().speed
 const hitfx = createHitFx({
   scene,
   fx: lobby.fx,
@@ -178,10 +207,7 @@ const padEvents = {
   pad(pad, on) {
     sfx.pad(on)
     if (pad.kind === 'play') {
-      if (on) {
-        hud.toast('Solo run!')
-        enterKitchen()
-      }
+      if (on) playSolo()
       return
     }
     if (pad.i >= NET.teamPads) return
@@ -211,6 +237,32 @@ const kitchen = buildKitchen(scene, {
   lighting,
   setStunned(on) {
     player.stunned = on
+  },
+  // chefs in the kitchen with you (you included): team cash bonus. Your team's kitchen room
+  // holds only your team, so it's everyone in it.
+  teamSize() {
+    return net.kind === 'kitchen' ? Math.max(1, net.state?.players?.size || 1) : 1
+  },
+  // a Bloxity friend is in this kitchen with you (friend bonus)
+  friendHere() {
+    if (net.kind !== 'kitchen' || !friends.size) return false
+    let yes = false
+    net.state?.players?.forEach((p, sid) => {
+      if (sid !== net.sessionId && p.userId && friends.has(p.userId)) yes = true
+    })
+    return yes
+  },
+  // the team goal of this kitchen room ({ done, count }), null when solo / offline
+  teamGoal() {
+    const st = net.kind === 'kitchen' ? net.state : null
+    return st && st.size > 1 && st.goalCount ? { done: st.goalDone, count: st.goalCount } : null
+  },
+  onSale() {
+    if (net.kind === 'kitchen') net.send('sale')
+  },
+  onTitle: () => {
+    applyProfile()
+    hud.refresh()
   },
 })
 kitchen.root.visible = false
@@ -259,6 +311,7 @@ function exitKitchen() {
     setMode('character')
     syncYawToPlayer()
     hud.setShop(null)
+    net.backToLobby() // leave the team's kitchen room, matchmake into a lobby again
   })
 }
 kitchen.ui.onLobby(exitKitchen)
@@ -271,10 +324,12 @@ function runTarget() {
   }
   if (!target || hud.isPanelOpen() || player.stunned) return
   if (target.kind === 'chest') {
-    if (lobby.plaza.openChest()) {
+    const r = progress.openChest()
+    if (r) {
+      lobby.plaza.openChest()
       sfx.openChest()
-      hud.state.wins += 300
-      hud.toast('Lucky Chest: +300 Wins!')
+      hud.toast(`Lucky Chest: +${r.wins ? `${r.wins.toLocaleString()} Wins` : r.revives ? `${r.revives} revive` : `${Math.round(r.boost / 60)} min of 2x cash`}!`, 3000)
+      hud.refresh()
     } else hud.toast('The chest is recharging...')
   } else if (target.npc.action === 'classes') hud.openClasses()
   else hud.openStats(target.npc)
@@ -290,7 +345,7 @@ function updatePrompt(kitchenTarget) {
     let best = npc ? { kind: 'npc', npc, d: Math.hypot(npc.x - p.x, npc.z - p.z), name: npc.name, action: npc.action === 'classes' ? 'Classes' : 'View Stats', at: [npc.x, 2.9, npc.z] } : null
     const c = lobby.plaza.chestPos
     const dc = Math.hypot(c.x - p.x, c.z - p.z)
-    if (dc < 5 && (!best || dc < best.d)) best = { kind: 'chest', d: dc, name: 'Lucky Chest', action: lobby.plaza.chestReady() ? 'Open' : 'Recharging', at: [c.x, 3.4, c.z] }
+    if (dc < 5 && (!best || dc < best.d)) best = { kind: 'chest', d: dc, name: 'Lucky Chest', action: progress.chestLeft() > 0 ? 'Recharging' : 'Open', at: [c.x, 3.4, c.z] }
     target = best
   }
   if (!target) return hud.setPrompt(0, 0, null)
@@ -318,6 +373,7 @@ function respawnHere() {
 onKey('KeyR', respawnHere)
 onKey('KeyE', runTarget)
 onKey('KeyQ', () => inKitchen && kitchen.drop())
+onKey('KeyT', () => inKitchen && !hud.isPanelOpen() && !kitchen.prepActive && kitchen.cycleRecipe()) // recipe picker
 // Hotbar: 1 = shotgun (toggle), 2 = back to what you hold.
 onKey('Digit1', () => inKitchen && !hud.isPanelOpen() && kitchen.toggleGun())
 onKey('Digit2', () => inKitchen && kitchen.setGunOut(false))
@@ -333,7 +389,7 @@ onKey('KeyM', () => {
 })
 installTouch({ mode: toggleMode, day: () => lighting.toggleDayNight(), respawn: respawnHere })
 
-// --- Multiplayer (net/): up to NET.maxPlayers share the lobby and the kitchen ---------------------
+// --- Multiplayer (net/): a shared lobby room; each pad team gets its own private kitchen room ------
 const remotes = createRemotePlayers(scene)
 let wasOnline = false
 const net = createNet({
@@ -344,11 +400,13 @@ const net = createNet({
     title: roleTitle,
     avatar: bloxity.lookJson(),
     pose: poseNow(),
+    hat: progress.P.cosm.hat,
   }),
   onStatus(s) {
     if (s === 'online') {
+      net.send('ready') // the server answers with this account's save (progress.js)
       pads.resetLocal()
-      if (!wasOnline) hud.toast(`Online! Up to ${NET.maxPlayers} chefs per pizzeria`)
+      if (!wasOnline) hud.toast(`Online! Team up on a pad: up to ${NET.teamMax} chefs per kitchen`)
       wasOnline = true
     } else if (s === 'offline' && wasOnline) {
       wasOnline = false
@@ -360,15 +418,71 @@ const net = createNet({
 function sendLook() {
   net.send('avatar', { avatar: bloxity.lookJson() })
 }
-// A sign-in / sign-out after joining: the server re-verifies who we are.
+// Bloxity friends (for the friend bonus in a shared kitchen), refreshed every few minutes.
+const friends = new Set()
+async function loadFriends() {
+  try {
+    for (const id of (await bloxity.friendIds()) || []) friends.add(String(id).replace(/^legion_/, ''))
+  } catch {}
+}
+setTimeout(loadFriends, 4000)
+setInterval(loadFriends, 180_000)
+// The team goal of a shared kitchen was reached (server `teamGoal`): everyone in it is paid.
+net.on('teamGoal', (m) => {
+  const wins = progress.addWins(500)
+  progress.count('teamGoals')
+  sfx.cheer()
+  kitchen.ui.banner('TEAM GOAL COMPLETE!', `${m?.count ?? ''} pizzas together  ·  +${wins} Wins each`, 'green')
+})
+// Server saves (signed in): the account's save replaces this browser's (progress.js).
+progress.attachNet(net)
+progress.onChange(() => {
+  applyProfile()
+  hud.refresh()
+})
+// A sign-in / sign-out after joining: the server re-verifies who we are (and loads that save).
 let netStarted = false
 bloxity.subscribeAuth((s) => {
   if (!s.ready) return
   if (!netStarted) {
     netStarted = true
     net.connect()
-  } else net.send('identify', { token: bloxity.getToken(), name: bloxity.displayName(), pfp: bloxity.getPfp() })
+  } else {
+    progress.identityChanged()
+    net.send('identify', { token: bloxity.getToken(), name: bloxity.displayName(), pfp: bloxity.getPfp() })
+  }
 })
+
+// --- Plaza leaderboards: Bloxity's top 10 (refreshed every minute), else just your own score -----
+const BOARD_SOURCES = [
+  { id: LEADERBOARDS[0].id, mine: () => progress.P.stats.sold },
+  { id: LEADERBOARDS[1].id, mine: () => progress.P.stats.bestNight },
+  { id: LEADERBOARDS[2].id, mine: () => progress.P.rebirths },
+]
+async function refreshBoards() {
+  for (let i = 0; i < BOARD_SOURCES.length; i++) {
+    const src = BOARD_SOURCES[i]
+    const top = await bloxity.getBoardTop(src.id, 10)
+    if (top) {
+      const me = String(bloxity.authState.user?._id || bloxity.authState.user?.id || '')
+      lobby.plaza.setBoard(i, top.map((r) => ({ ...r, me: !!me && r.userId.replace(/^legion_/, '') === me })))
+    } else {
+      const v = src.mine()
+      lobby.plaza.setBoard(i, v > 0 ? [{ name: `${bloxity.displayName() || 'You'} (you)`, value: v, me: true }] : [])
+    }
+  }
+}
+refreshBoards()
+setInterval(refreshBoards, 60_000)
+
+// The daily reward pops up once per session when it can be claimed (after the loading screen).
+let streakShown = false
+function maybeShowStreak() {
+  if (streakShown || inKitchen || hud.isPanelOpen() || !progress.streakStatus().can) return
+  streakShown = true
+  hud.openStreak()
+}
+setTimeout(maybeShowStreak, 3500)
 
 // Off the pad you were refused from / pressed Leave on, so you don't step straight back on.
 function stepOffPad(i) {
@@ -385,10 +499,16 @@ const REFUSED = {
   kitchen: 'Head back to the lobby first',
 }
 const pads = createPads(net, {
-  onStart(m) {
+  // The lobby made the team's private kitchen room: join it (same server), then walk in. If it
+  // can't be reached the team member cooks offline (LOBBY reconnects).
+  async onStart(m) {
     sfx.start()
     const n = m.members?.length || 1
-    hud.toast(n > 1 ? `Team of ${n}, let's cook!` : "Let's cook!")
+    let ok = true
+    if (m.roomId) ok = await net.joinKitchen(m.roomId, m.ticket)
+    if (!ok || m.failed) hud.toast("Couldn't open your team's kitchen, cooking solo")
+    else hud.toast(n > 1 ? `Team of ${n}, let's cook!` : "Let's cook!")
+    soloPending = false
     enterKitchen()
   },
   onRefused(m) {
@@ -396,6 +516,21 @@ const pads = createPads(net, {
     stepOffPad(m.pad)
   },
 })
+// The solo PLAY pad / PLAY button: online, the lobby makes a 1-seat kitchen room (answers `start`);
+// offline, straight in.
+let soloPending = false
+function playSolo() {
+  if (inKitchen || soloPending) return
+  if (net.online && net.kind === 'lobby') {
+    soloPending = true
+    hud.toast('Solo run!')
+    net.send('solo')
+    setTimeout(() => (soloPending = false), 8000) // never stuck if the answer is lost
+  } else {
+    hud.toast('Solo run!')
+    enterKitchen()
+  }
+}
 const padPanel = createPadPanel({
   onSize: (n) => pads.pickSize(n),
   onFriends(on) {
@@ -415,7 +550,42 @@ bloxity.onChatMessage((m) => {
   if (target) bloxity.attachChatBubble(remotes.THREE, target, m)
 })
 
+// --- High five (H / the 🙌 button): arms up for a moment; two players doing it close together
+// both get a slap, sparkles and a few Wins (once a minute). Teammates see it through `hold`.
+let high5T = 0
+let high5Cool = 0
+function highFive() {
+  if (high5T > 0 || player.stunned || hud.isPanelOpen() || kitchen.prepActive) return
+  high5T = 1.2
+  sfx.whoosh?.(0, 0.4)
+}
+onKey('KeyH', highFive)
+const hi5Btn = document.createElement('button')
+hi5Btn.className = 'hi5 hit'
+hi5Btn.type = 'button'
+hi5Btn.innerHTML = '<span>🙌</span><span class="t">H</span>'
+hi5Btn.addEventListener('click', highFive)
+hud.el.appendChild(hi5Btn)
+function updateHighFive(dt) {
+  high5Cool = Math.max(0, high5Cool - dt)
+  if (high5T <= 0) return
+  high5T -= dt
+  if (avatar?.nodes) for (const k of ['ArmL1', 'ArmR1']) if (avatar.nodes[k]) avatar.nodes[k].rotation.x = -2.9
+  if (high5Cool > 0) return
+  const p = player.position
+  const mate = remotes.list?.().find((r) => r.hold === 'high5' && r.group.visible && Math.hypot(r.group.position.x - p.x, r.group.position.z - p.z) < 3.2)
+  if (!mate) return
+  high5Cool = 60
+  sfx.slap()
+  const fxs = inKitchen ? kitchen.fx : lobby.fx
+  fxs.burst((p.x + mate.group.position.x) / 2, 2.4, (p.z + mate.group.position.z) / 2, { n: 30, speed: [1.5, 3.5], up: 2, colors: ['#ffe066', '#ffffff', '#7ee8ff'], size: [0.1, 0.2], life: [0.5, 0.9], gravity: -4, shape: fxs.SPARK })
+  progress.addWins(25)
+  progress.count('highFives')
+  hud.toast(`HIGH FIVE with ${mate.name || 'a chef'}! +25 Wins`)
+}
+
 function holdNow() {
+  if (high5T > 0) return 'high5'
   if (!inKitchen) return ''
   if (kitchen.carrying) return 'carry'
   if (kitchen.gunOut) return 'gun'
@@ -431,16 +601,21 @@ function poseNow() {
     speed: hitfx.active ? 0 : +Math.hypot(player.velocity.x, player.velocity.z).toFixed(2),
     vy: +player.velocity.y.toFixed(2),
     grounded: player.grounded,
-    zone: inKitchen ? 'kitchen' : 'lobby',
     hold: holdNow(),
   }
 }
 let poseClock = 0
 let lastPose = ''
+let netVersion = 0
 function updateNet(dt) {
   pads.update(dt)
   padPanel.update(!inKitchen && pads.current >= 0 ? pads.view(pads.current) : null)
-  remotes.update(dt, net.state, net.sessionId, inKitchen ? 'kitchen' : 'lobby', (kind, r, already) => {
+  // Lobby <-> kitchen is a different room: rebuild the others quietly (no join / left toasts).
+  if (net.version !== netVersion) {
+    netVersion = net.version
+    remotes.clear()
+  }
+  remotes.update(dt, net.state, net.sessionId, (kind, r, already) => {
     if (kind === 'join') {
       bloxity.reportPlayer(r.name, already)
       if (!already) hud.toast(`${r.name || 'A chef'} joined the pizzeria`)
@@ -455,6 +630,15 @@ function updateNet(dt) {
   if (key === lastPose) return // standing still: nothing to send
   lastPose = key
   net.send('pose', pose)
+}
+
+// Spark Trail (lobby shop) in the lobby; the kitchen draws its own.
+let trailT = 0
+function lobbyTrail(dt) {
+  if (Math.hypot(player.velocity.x, player.velocity.z) < 0.5) return
+  const f = lobby.fx
+  const p = player.renderPosition
+  for (trailT += dt; trailT > 0.035; trailT -= 0.035) f.glow.emit({ pos: [p.x + f.rnd(-0.3, 0.3), p.y + f.rnd(0.05, 0.6), p.z + f.rnd(-0.3, 0.3)], vel: [0, f.rnd(0.3, 0.9), 0], life: f.rnd(0.5, 0.9), size: f.rnd(0.08, 0.16), color: Math.random() < 0.6 ? '#ffe066' : '#ffffff', shape: f.SPARK, twinkle: 10, gravity: -0.5 })
 }
 
 // --- Loop -------------------------------------------------------------------
@@ -491,6 +675,7 @@ function frame() {
   })
   // carrying something in the kitchen: arms out in front
   if (inKitchen && (kitchen.holding || kitchen.carrying) && avatar?.nodes) for (const k of ['ArmL1', 'ArmR1']) if (avatar.nodes[k]) avatar.nodes[k].rotation.x = kitchen.carrying ? -2.6 : -1.2
+  updateHighFive(realDt)
 
   if (!inKitchen || !kitchen.prepActive) updateCamera(camera, dt)
   hitfx.applyCamera(camera)
@@ -500,6 +685,8 @@ function frame() {
     kitchenTarget = kitchen.update(dt, elapsed, renderer)
   } else lobby.update(dt, elapsed, { x: p.x, y: p.y, z: p.z }, camera, renderer, padEvents)
   lighting.update(dt, playerGroup.position)
+  if (!inKitchen && progress.perks().trail) lobbyTrail(dt)
+  progress.tick(realDt)
   updateNet(realDt)
   updatePrompt(kitchenTarget)
   postfx.render()

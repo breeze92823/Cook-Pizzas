@@ -314,3 +314,37 @@
   #hud .btn, #hud .play { min-height: 44px; }
   #hud .plus { min-width: 44px; min-height: 44px; }
 }
+
+/* Economy (progress.js): weekly offer emoji, claim button, the kitchen's Wins / boost / team line. */
+#hud .limited .offer-em { font-size: calc(var(--u) * 5); line-height: 1; display: grid; place-items: center; }
+#hud .close.claim { background: linear-gradient(#92f76a, #36b81f); border-color: #1b7a12; box-shadow: 0 0.25em 0 #124f0c; }
+#hud .wins-pill .t { color: #ffe066; }
+
+/* Book + Quests (two compact buttons under the streak), the season ribbon, notice toasts. */
+#hud .row2 { display: flex; gap: calc(var(--u) * 0.8); }
+#hud .mini {
+  position: relative; flex: 1; height: calc(var(--u) * 4); display: flex; align-items: center; justify-content: center; gap: calc(var(--u) * 0.3);
+  border-radius: calc(var(--u) * 1.3); border: calc(var(--u) * 0.2) solid var(--edge); background: linear-gradient(var(--hi), var(--lo));
+  box-shadow: 0 calc(var(--u) * 0.28) 0 var(--edge); font: inherit; color: inherit; min-height: 44px; cursor: pointer;
+}
+#hud .mini .em { font-size: calc(var(--u) * 2.2); line-height: 1; }
+#hud .mini .t { font-size: calc(var(--u) * 1.5); }
+#hud .mini .badge { right: calc(var(--u) * -0.6); top: calc(var(--u) * -0.8); width: calc(var(--u) * 1.8); height: calc(var(--u) * 1.8); font-size: calc(var(--u) * 1.2); }
+#hud .book { --hi: #6ab8ff; --lo: #2f6fd0; --edge: #163a7a; --s: #0f2a5a; }
+#hud .quests { --hi: #5ef0c8; --lo: #19a88a; --edge: #0b5a4a; --s: #063a30; }
+#hud .season { position: absolute; left: 50%; top: calc(var(--top) + var(--u) * 0.2); transform: translateX(-50%); font-size: calc(var(--u) * 1.6); padding: calc(var(--u) * 0.3) calc(var(--u) * 1.4); border-radius: 99px; background: rgba(10, 12, 30, 0.65); display: none; white-space: nowrap; }
+#hud .season.on { display: block; }
+body.in-kitchen #hud .season { display: none; }
+#hud .grid .card.done { outline: calc(var(--u) * 0.25) solid #ffd23a; }
+#hud .grid .card.locked { filter: grayscale(0.9) brightness(0.7); }
+#hud .bar { width: 90%; height: calc(var(--u) * 0.6); border-radius: 99px; background: rgba(0, 0, 0, 0.35); overflow: hidden; margin: 0.2em auto; }
+#hud .bar div { height: 100%; background: linear-gradient(90deg, #ffd23a, #7dff62); }
+#hud .tabs { display: flex; gap: 0.4em; justify-content: center; margin: 0.2em 0 0.4em; flex-wrap: wrap; }
+#hud .tabs button { font: inherit; color: inherit; padding: 0.3em 0.9em; border-radius: 99px; border: 0.12em solid #1b2236; background: #2a3150; cursor: pointer; min-height: 44px; }
+#hud .tabs button.on { background: linear-gradient(#92f76a, #36b81f); }
+/* High five button (main.js): bottom-left above the touch joystick area on phones. */
+#hud .hi5 { position: absolute; left: 50%; bottom: calc(var(--u) * 1.4); transform: translateX(-50%) translateX(calc(var(--u) * 12)); display: flex; align-items: center; gap: calc(var(--u) * 0.3); padding: 0 calc(var(--u) * 1); height: calc(var(--u) * 3.4); min-height: 44px; min-width: 44px; border-radius: 99px; border: calc(var(--u) * 0.2) solid #1b2236; background: linear-gradient(#ffe27a, #f0a01a); font: inherit; color: inherit; cursor: pointer; pointer-events: auto; }
+#hud .hi5 span:first-child { font-size: calc(var(--u) * 2); }
+#hud .hi5 .t { font-size: calc(var(--u) * 1.2); }
+@media (pointer: coarse) { #hud .hi5 .t { display: none; } #hud .hi5 { left: calc(var(--u) * 2 + env(safe-area-inset-left)); bottom: calc(210px + env(safe-area-inset-bottom)); transform: none; } }
+body.prep-mode #hud .hi5 { display: none; }

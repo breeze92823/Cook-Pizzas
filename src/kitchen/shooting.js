@@ -165,6 +165,7 @@ export function createShooting(ctx) {
       ctx.save()
     }
     c.payout = Math.round(A.reward * ctx.mult() * (head ? A.headshotMult : 1) * (1 + combo * 0.5))
+    ctx.onAnomalyKill?.(head) // index.js: achievements / book / quests
     ui.alert(null)
     const sub = [head ? 'HEADSHOT!' : '', COMBO[Math.min(combo, COMBO.length - 1)], wasTut ? (COARSE_POINTER ? 'Tap slot 2 to put the shotgun away' : 'Press 2 to put the shotgun away') : ''].filter(Boolean).join('  ')
     ui.banner('ANOMALY ELIMINATED!', sub, 'green')
@@ -192,9 +193,7 @@ export function createShooting(ctx) {
     sc.m.visible = true
     sc.t = 9
     const money = c.payout ?? A.reward
-    S.cash += money
-    ctx.markDirty()
-    ui.setCash(S.cash, true)
+    ctx.earn(money, 'catch') // index.js: cash, stats, Wins share, the "catch" daily goal
     ui.popMoney(money)
     sfx.killConfirm()
     sfx.coinCascade()

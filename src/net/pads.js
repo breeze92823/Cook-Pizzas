@@ -30,18 +30,22 @@ export function createPads(net, { onStart, onRefused } = {}) {
 
   net.on('start', (m) => onStart?.(m))
   net.on('padRefused', (m) => onRefused?.(m))
+  // The lobby could not create the kitchen: the team cooks offline.
+  net.on('startFailed', (m) => onStart?.({ pad: m?.pad ?? -1, members: ['me'], failed: true }))
 
+  // Online only counts in a lobby room (a kitchen room has no pads).
+  const live = () => net.online && net.kind === 'lobby'
   const serverPad = (i) => net.state?.pads?.[i] || null
 
   return {
     // The pad the local player is on (-1 = none).
     get current() {
-      if (!net.online) return localPad
+      if (!live()) return localPad
       const me = net.state?.players?.get(net.sessionId)
       return me ? me.pad : -1
     },
     view(i) {
-      if (net.online) {
+      if (live()) {
         const p = serverPad(i)
         if (!p) return null
         const sid = net.sessionId
@@ -61,7 +65,7 @@ export function createPads(net, { onStart, onRefused } = {}) {
     },
     enter(i) {
       if (i < 0 || i >= NET.teamPads) return
-      if (net.online) return net.send('padEnter', { pad: i })
+      if (live()) return net.send('padEnter', { pad: i })
       const p = local[i]
       if (p.phase !== 'idle') return onRefused?.({ pad: i, reason: 'busy' })
       if (localPad >= 0) resetLocal(localPad)
@@ -70,11 +74,11 @@ export function createPads(net, { onStart, onRefused } = {}) {
       setLocal(i, 'picking', PICK)
     },
     leave() {
-      if (net.online) return net.send('padLeave')
+      if (live()) return net.send('padLeave')
       if (localPad >= 0 && local[localPad].phase !== 'starting') resetLocal(localPad)
     },
     pickSize(size) {
-      if (net.online) return net.send('padSize', { size })
+      if (live()) return net.send('padSize', { size })
       const i = localPad
       if (i < 0) return
       local[i].size = size
@@ -82,7 +86,7 @@ export function createPads(net, { onStart, onRefused } = {}) {
       else if (local[i].phase === 'picking') setLocal(i, 'queue', QUEUE)
     },
     async setFriendsOnly(on) {
-      if (!net.online) {
+      if (!live()) {
         if (localPad >= 0) local[localPad].friendsOnly = on
         return
       }
@@ -91,7 +95,7 @@ export function createPads(net, { onStart, onRefused } = {}) {
       net.send('padFriends', { on, friends })
     },
     update(dt) {
-      if (net.online) return
+      if (live()) return
       for (let i = 0; i < local.length; i++) {
         const p = local[i]
         if (p.phase === 'idle') continue

@@ -794,6 +794,7 @@ export function buildConveyor(root, solid, fx, { toppings = () => false, golden 
       if (spawnT <= 0 && total() < C.capacity && beltFree(C.x0 + 0.3)) {
         spawnT = C.every
         const item = new PizzaItem(golden(), toppings())
+        item.machine = true // made by the line: fixed prep quality (index.js starsOf)
         group.add(item.obj)
         addItem(item, C.x0 + 0.3, true)
         items.find((i) => i.item === item).pop = 0

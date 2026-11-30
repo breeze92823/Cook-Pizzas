@@ -271,3 +271,34 @@ body.prep-mode canvas:active { cursor: grabbing; }
 @keyframes k-flash { 0% { opacity: 1; } 100% { opacity: 0; } }
 body.gun-out #hud .k-cross.kick { animation: k-crosskick 0.35s cubic-bezier(.2,1.4,.4,1); }
 @keyframes k-crosskick { 0% { transform: translate(-50%, -50%) scale(1.7); } 100% { transform: translate(-50%, -50%) scale(1); } }
+
+/* Under the cash: Wins earned + boost / team / rebirth bonuses (progress.js). */
+#hud .k-econ { display: flex; flex-wrap: wrap; gap: calc(var(--u) * 0.8); align-items: baseline; max-width: calc(var(--u) * 40); }
+#hud .k-wins { font-size: calc(var(--u) * 1.5); color: #ffe066; --s: #5a3a00; }
+#hud .k-extras { font-size: calc(var(--u) * 1.2); color: #9dff8a; --s: #0b3a08; }
+body.prep-mode #hud .k-econ { display: none; }
+
+/* Quality + orders (index.js): the money pop's stars line, the recipe picker, rating, next unlock. */
+#hud .k-popsub { font-size: 0.34em; color: #ffe066; --s: #3a2800; text-align: center; white-space: nowrap; }
+#hud .k-recipe { position: absolute; left: calc(var(--u) * 3.9); top: calc(var(--top) + var(--u) * 14.2); display: none; align-items: center; gap: calc(var(--u) * 0.6); padding: calc(var(--u) * 0.45) calc(var(--u) * 1.1); border-radius: calc(var(--u) * 1.4); background: linear-gradient(#ffcf5a, #f08a1a); border: calc(var(--u) * 0.2) solid #7a3a00; box-shadow: 0 calc(var(--u) * 0.25) 0 #5a2a00; min-height: 44px; cursor: pointer; }
+#hud .k-recipe.on { display: flex; }
+#hud .k-recipe .t { font-size: calc(var(--u) * 1.5); --s: #5a2a00; }
+#hud .k-recipe .k-key { font-size: calc(var(--u) * 1); }
+#hud .k-rating { margin-left: calc(var(--u) * 0.8); font-size: calc(var(--u) * 1.7); color: #ffd23a; --s: #5a3a00; }
+#hud .k-next { display: none; flex-direction: column; align-items: center; margin-top: calc(var(--u) * 0.3); }
+#hud .k-next.on { display: flex; }
+#hud .k-nexttext { font-size: calc(var(--u) * 1.05); color: #bfe8ff; --s: #0b2240; }
+#hud .k-nextbar { width: calc(var(--u) * 13); height: calc(var(--u) * 0.6); border-radius: 99px; background: rgba(10, 16, 40, 0.7); overflow: hidden; }
+#hud .k-nextfill { height: 100%; width: 0; background: linear-gradient(90deg, #4ac8ff, #8affd8); }
+#hud .k-ring.perfect .k-ringfill { stroke: #5dff4a; }
+#hud .k-ring.burning .k-ringfill { stroke: #ff3a2a; }
+#hud .k-ring.perfect, #hud .k-ring.burning { animation: k-ringpulse 0.5s ease-in-out infinite alternate; }
+@keyframes k-ringpulse { from { filter: drop-shadow(0 0 0 transparent); } to { filter: drop-shadow(0 0 calc(var(--u) * 0.8) #fff); } }
+body.prep-mode #hud .k-recipe { display: none; }
+#hud .k-recipe { pointer-events: auto; font: inherit; color: inherit; }
+#hud .k-recipe .k-key { position: static; transform: none; width: calc(var(--u) * 2.2); height: calc(var(--u) * 2.2); font-size: calc(var(--u) * 1.2); }
+@media (pointer: coarse) { #hud .k-recipe .k-key { display: none; } }
+#hud .k-sumbar { width: 80%; margin: 0.3em auto 0.6em; height: 0.7em; border-radius: 99px; background: rgba(10, 16, 40, 0.7); overflow: hidden; }
+#hud .k-sumbar div { height: 100%; background: linear-gradient(90deg, #4ac8ff, #8affd8); }
+body.in-kitchen #hud .stack .row2 { display: none; }
+@media (max-width: 760px) { #hud .k-recipe { left: auto; right: calc(var(--u) * 1.9); top: calc(var(--top) + var(--u) * 15.4 + 80px); } }

@@ -1,8 +1,9 @@
 // The other players in the room, drawn from the server roster (PlayerState): the Bloxity base
 // rig dressed in THEIR equipped cosmetics (skin texture with face / shirt / pants, hats, body
 // parts, proportions), a name tag with their role, the same procedural animator as the local
-// player, and arms out while they carry something. Poses arrive ~10/s; each player is drawn
-// NET.interpDelay in the past, sliding between the two poses around that time.
+// player, and arms out while they carry something. Everyone in the current room is drawn: the
+// lobby room holds the lobby, a kitchen room only your team. Poses arrive ~10/s; each player is
+// drawn NET.interpDelay in the past, sliding between the two poses around that time.
 import * as THREE from 'three'
 import { Group } from 'three'
 import { NET } from '../config.js'
@@ -11,6 +12,7 @@ import { buildDefaultCharacter, loadBaseCharacter } from '../avatar/character.js
 import { applyProportions, attachEquippedAccessories } from '../avatar/loader.js'
 import { disposeAnimator, makeAnimator } from '../avatar/animator.js'
 import { nameTag } from '../lobby/npcs.js'
+import { dressHat } from '../hats.js'
 
 const lerp = (a, b, t) => a + (b - a) * t
 function lerpAngle(a, b, t) {
@@ -56,6 +58,7 @@ class Remote {
     this.avatar = next
     this.group.add(next)
     this.animator = makeAnimator(next)
+    dressHat(next, this.hat)
   }
 
   // Rebuilds the rig when their look changes (sign-in, customizer edit). Newest load wins.
@@ -93,8 +96,11 @@ class Remote {
       this.tag.position.set(0, 2.85, 0)
       this.group.add(this.tag)
     }
-    this.zone = s.zone
     this.hold = s.hold
+    if ((s.hat || '') !== (this.hat || '')) {
+      this.hat = s.hat || ''
+      dressHat(this.avatar, this.hat)
+    }
     this.userId = s.userId
     this.name = s.name
     const l = this.last
@@ -108,8 +114,8 @@ class Remote {
     }
   }
 
-  update(dt, now, zone) {
-    this.group.visible = this.zone === zone && this.snaps.length > 0
+  update(dt, now) {
+    this.group.visible = this.snaps.length > 0
     if (!this.group.visible) return
     const t = now - NET.interpDelay
     const sn = this.snaps
@@ -135,7 +141,8 @@ class Remote {
       turn: 0,
     })
     const n = this.avatar?.nodes
-    if (this.hold && n) for (const key of ['ArmL1', 'ArmR1']) if (n[key]) n[key].rotation.x = this.hold === 'carry' ? -2.6 : -1.2
+    // arms: out front holding something, over the shoulder carrying, straight up for a high five
+    if (this.hold && n) for (const key of ['ArmL1', 'ArmR1']) if (n[key]) n[key].rotation.x = this.hold === 'carry' ? -2.6 : this.hold === 'high5' ? -2.9 : -1.2
   }
 
   dispose() {
@@ -154,8 +161,8 @@ export function createRemotePlayers(scene) {
   return {
     remotes,
     // Reconciles with the roster once per frame (adds, removes, syncs) and draws everyone.
-    // `zone` = the local player's zone: only players there are shown.
-    update(dt, state, mySessionId, zone, onJoinLeave) {
+    // `already`: players found on the first update after a room change were there before us.
+    update(dt, state, mySessionId, onJoinLeave) {
       const now = performance.now() / 1000
       const seen = new Set()
       if (state?.players) {
@@ -177,14 +184,15 @@ export function createRemotePlayers(scene) {
         r.dispose()
         remotes.delete(sid)
       }
-      for (const r of remotes.values()) r.update(dt, now, zone)
+      for (const r of remotes.values()) r.update(dt, now)
     },
+    list: () => [...remotes.values()],
     byUserId(userId) {
       if (!userId) return null
       for (const r of remotes.values()) if (r.userId === userId) return r
       return null
     },
-    // Disconnected: everyone else disappears (they come back with the next room).
+    // Room changed (lobby <-> kitchen) or disconnected: everyone else is rebuilt from the next roster.
     clear() {
       for (const r of remotes.values()) r.dispose()
       remotes.clear()

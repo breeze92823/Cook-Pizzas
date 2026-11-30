@@ -5,6 +5,7 @@ import { createFx } from './fx.js'
 import { createNpcs } from './npcs.js'
 import { buildPizzeria } from './pizzeria.js'
 import { buildPlaza } from './plaza.js'
+import { chestLeft } from '../progress.js'
 import { createTraffic } from './traffic.js'
 
 // The lobby: a night street with a pizzeria, a plaza, traffic and a crowd. `preset` is the graphics
@@ -17,7 +18,7 @@ export function buildLobby(scene, preset) {
   const shadows = preset.shadows
   const env = buildEnvironment(scene, { shadows })
   const pizzeria = buildPizzeria(scene, fx, { shadows, lights: shadows })
-  const plaza = buildPlaza(scene, fx, { shadows, lights: shadows })
+  const plaza = buildPlaza(scene, fx, { shadows, lights: shadows, chestLeft })
   const traffic = createTraffic(scene)
   const npcs = createNpcs(scene, fx, traffic, pizzeria)
 

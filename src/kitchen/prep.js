@@ -415,6 +415,7 @@ export function createPrep({ root, room, camera, canvas, fx, onStep, onDone, spe
         return
       }
       const sp = speed()
+      if (pizza) pizza.prepTime += dt // quality: hand-prep speed (index.js starsOf)
       // orbit + zoom
       look.yaw = Math.max(-0.9, Math.min(0.9, look.yaw - inputState.look.dx * 0.004))
       look.pitch = Math.max(0.55, Math.min(1.45, look.pitch + inputState.look.dy * 0.004))

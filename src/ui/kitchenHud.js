@@ -1,5 +1,6 @@
 import './kitchenHud.css'
-import { COARSE_POINTER, KITCHEN } from '../config.js'
+import { COARSE_POINTER, KITCHEN, PROGRESS } from '../config.js'
+const KITCHEN_FRIEND = PROGRESS.friendBonus
 
 // Kitchen HUD layer, added into the lobby HUD root (#hud) so it shares its outlined-text styles and
 // 1u scaling. body.in-kitchen hides the lobby-only widgets; body.prep-mode switches to the prep
@@ -37,8 +38,10 @@ export function createKitchenHud(hud) {
   const root = document.createElement('div')
   root.className = 'kitchen-ui'
   root.innerHTML = `
-    <div class="k-clock"><div class="k-sun">${ICON.sun}</div><div class="k-clockbox"><span class="t k-time">8:00 AM</span><span class="t k-day">DAY 1</span></div></div>
-    <div class="k-goal"><span class="t k-goaltitle">TODAY: Sell 2 pizzas</span><div class="k-goalbar"><div class="k-goalfill"></div><span class="t k-goaltext">0/2 (+$300)</span></div></div>
+    <div class="k-clock"><div class="k-sun">${ICON.sun}</div><div class="k-clockbox"><span class="t k-time">8:00 AM</span><span class="t k-day">DAY 1</span></div><span class="t k-rating"></span></div>
+    <div class="k-goal"><span class="t k-goaltitle">TODAY: Sell 2 pizzas</span><div class="k-goalbar"><div class="k-goalfill"></div><span class="t k-goaltext">0/2 (+$300)</span></div>
+      <div class="k-next"><span class="t k-nexttext"></span><div class="k-nextbar"><div class="k-nextfill"></div></div></div></div>
+    <button class="k-recipe hit" type="button"><span class="t"></span><span class="k-key">T</span></button>
     <div class="k-task"><div class="k-taskicon"></div><div class="k-taskbox"><span class="t k-tasktext"></span><div class="k-steps">${STEPS.map((s) => `<i class="k-step">${ICON[s]}</i>`).join('')}<div class="k-stepline"><div class="k-stepfill"></div></div><span class="t k-stepn">1/6</span></div></div></div>
     <div class="k-dough"><i>${ICON.dough}</i><span class="t k-doughn">1,503 dough left</span></div>
     <div class="k-cash">
@@ -46,6 +49,7 @@ export function createKitchenHud(hud) {
       <div class="k-multbar"><div class="k-multfill"></div></div><span class="t k-multnext">x1.25 in 2:30</span>
       <div class="k-pizzas"><i>${ICON.pizza}</i><span class="t k-pizzan">x0</span></div>
       <div class="k-money"><i>${ICON.dollar}</i><span class="t k-moneyn">75</span></div>
+      <div class="k-econ"><span class="t k-wins"></span><span class="t k-extras"></span></div>
     </div>
     <div class="k-bar"><button class="k-gslot hit" type="button"><span class="t k-slotn">1</span><div class="k-sloticon">${ICON.gun}</div></button><button class="k-slot hit" type="button"><span class="t k-slotn">2</span><div class="k-sloticon k-itemicon"></div></button></div>
     <button class="k-fire hit" type="button"><span class="t">FIRE</span></button>
@@ -85,6 +89,13 @@ export function createKitchenHud(hud) {
     pizzaN: $('.k-pizzan'),
     money: $('.k-moneyn'),
     moneyBox: $('.k-money'),
+    wins: $('.k-wins'),
+    extras: $('.k-extras'),
+    recipe: $('.k-recipe'),
+    rating: $('.k-rating'),
+    next: $('.k-next'),
+    nextText: $('.k-nexttext'),
+    nextFill: $('.k-nextfill'),
     slotIcon: $('.k-itemicon'),
     gslot: $('.k-gslot'),
     fire: $('.k-fire'),
@@ -145,10 +156,12 @@ export function createKitchenHud(hud) {
       delete last.day
       if (clockNow) this.setClock(...clockNow)
     },
-    setGoal(done, count, reward, claimed) {
-      set('goal', `${done}/${count}/${reward}/${claimed}`, () => {
-        el.goalTitle.textContent = `TODAY: Sell ${count} pizzas`
-        el.goalText.textContent = claimed ? 'DONE! ✔' : `${done}/${count}  (+$${reward.toLocaleString()})`
+    // text: the goal ("Sell 6 pizzas", "Earn $1,800", ...); money: show progress as $ amounts
+    setGoal(done, count, reward, claimed, text = `Sell ${count} pizzas`, money = false) {
+      set('goal', `${done}/${count}/${reward}/${claimed}/${text}`, () => {
+        const f = (n) => (money ? `$${n.toLocaleString()}` : n.toLocaleString())
+        el.goalTitle.textContent = `TODAY: ${text}`
+        el.goalText.textContent = claimed ? 'DONE! ✔' : `${f(done)}/${f(count)}  (+$${reward.toLocaleString()})`
         el.goalFill.style.width = `${(done / count) * 100}%`
         el.goalBar.classList.toggle('done', claimed)
       })
@@ -186,6 +199,17 @@ export function createKitchenHud(hud) {
       set('multf', Math.round(frac * 200), (v) => (el.multFill.style.width = `${v / 2}%`))
       set('multn', `${next}|${Math.ceil(secsLeft)}`, () => (el.multNext.textContent = secsLeft > 0 ? `x${next} in ${fmtSecs(Math.ceil(secsLeft))}` : 'MAX!'))
     },
+    // The line under the cash: Wins, the 2x boost countdown, the team bonus and the rebirth bonus.
+    setExtras({ wins, boost, team, bonus, rebirth, friend = false, goal = null }) {
+      set('wins', wins, (v) => (el.wins.textContent = `${v.toLocaleString()} Wins`))
+      const parts = []
+      if (boost > 0) parts.push(`2x BOOST ${fmtSecs(Math.ceil(boost))}`)
+      if (team > 0) parts.push(`TEAM +${Math.round(team * bonus * 100)}%`)
+      if (friend) parts.push(`FRIEND +${Math.round(KITCHEN_FRIEND * 100)}%`)
+      if (goal) parts.push(goal.done >= goal.count ? 'TEAM GOAL ✔' : `TEAM GOAL ${goal.done}/${goal.count}`)
+      if (rebirth) parts.push(`REBIRTH x${rebirth.toFixed(2)}`)
+      set('extras', parts.join('  ·  '), (v) => (el.extras.textContent = v))
+    },
     setStreak(x) {
       set('streak', x, (v) => {
         el.streak.textContent = v ? `STREAK x${v.toFixed(1)}` : ''
@@ -199,12 +223,40 @@ export function createKitchenHud(hud) {
         el.pizzaN.textContent = v === 'pizza' ? 'x1' : 'x0'
       })
     },
-    popMoney(amount, vip) {
+    // sub: a second line (stars, order / customer bonuses)
+    popMoney(amount, vip, sub = '') {
       const p = document.createElement('div')
       p.className = `k-pop t${vip ? ' vip' : ''}`
       p.textContent = `+$${amount.toLocaleString()}`
+      if (sub) {
+        const s = document.createElement('div')
+        s.className = 'k-popsub'
+        s.textContent = sub
+        p.appendChild(s)
+      }
       root.appendChild(p)
-      setTimeout(() => p.remove(), 1600)
+      setTimeout(() => p.remove(), 1900)
+    },
+    // The recipe picker chip ("🍄 Mushroom ▸"): hidden while you only make cheese pizzas.
+    setRecipe(text, show) {
+      set('recipe', `${text}|${show}`, () => {
+        el.recipe.querySelector('.t').textContent = text
+        el.recipe.classList.toggle('on', show)
+      })
+    },
+    onRecipe(fn) {
+      el.recipe.addEventListener('click', fn)
+    },
+    // Pizzeria rating next to the day, and the "next unlock" bar under the goal.
+    setRating(r) {
+      set('rating', Math.round(r * 10), () => (el.rating.textContent = `${r.toFixed(1)}★`))
+    },
+    setNext(text, frac) {
+      set('next', `${text}|${Math.round(frac * 100)}`, () => {
+        el.next.classList.toggle('on', !!text)
+        el.nextText.textContent = text
+        el.nextFill.style.width = `${Math.round(Math.min(1, frac) * 100)}%`
+      })
     },
     // kind: '' (yellow), 'green' (big, e.g. ANOMALY CAUGHT!) or 'red'
     banner(title, sub = '', kind = '') {
@@ -289,12 +341,17 @@ export function createKitchenHud(hud) {
         fn()
       })
     },
-    setOvenRing(x, y, k) {
+    // mode: '' (baking), 'perfect' (pull now: green) or 'burning' (red)
+    setOvenRing(x, y, k, mode = '') {
       if (k == null) {
         set('ring', false, () => el.ring.classList.remove('on'))
         return
       }
       set('ring', true, () => el.ring.classList.add('on'))
+      set('ringMode', mode, (v) => {
+        el.ring.classList.toggle('perfect', v === 'perfect')
+        el.ring.classList.toggle('burning', v === 'burning')
+      })
       el.ring.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px) translate(-50%, -50%)`
       el.ringFill.style.strokeDashoffset = String(251 * (1 - Math.min(1, k)))
     },

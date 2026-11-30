@@ -7,7 +7,7 @@ import { doughGeometry, materials } from './models.js'
 // The dough pile: a heap of lumpy balls (two InstancedMeshes, plain + golden) resting on a sloped
 // ramp collider the player can climb. A grabbed ball disappears and, after KITCHEN.refill seconds,
 // a new one tumbles out of the ceiling chute and bounces back into its place.
-export function buildPile(root) {
+export function buildPile(root, { goldenChance = () => KITCHEN.goldenChance } = {}) {
   const K = KITCHEN
   const P = K.pile
   const O = K.origin
@@ -147,7 +147,7 @@ export function buildPile(root) {
           if (b.t >= K.refill) {
             b.state = 'falling'
             b.t = 0
-            b.golden = b.top && Math.random() < K.goldenChance
+            b.golden = b.top && Math.random() < goldenChance()
           }
         } else if (b.state === 'falling') {
           b.t += dt

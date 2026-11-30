@@ -1,5 +1,5 @@
-import { BoxGeometry, CylinderGeometry, Group, Mesh, MeshStandardMaterial, Object3D, Quaternion, SphereGeometry, TorusGeometry, Vector3 } from 'three'
-import { CHARACTER_COLORS, COARSE_POINTER, KITCHEN, TIME_OF_DAY } from '../config.js'
+import { AdditiveBlending, BoxGeometry, CylinderGeometry, DoubleSide, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, Quaternion, SphereGeometry, TorusGeometry, Vector3 } from 'three'
+import { CHARACTER_COLORS, COARSE_POINTER, COSMETICS, KITCHEN, PROGRESS, TIME_OF_DAY } from '../config.js'
 import { RAPIER, addDynamic, removeBody, unbindMesh } from '../physics.js'
 import { pillSign, SCHEMES } from '../lobby/kit.js'
 import { createFx } from '../lobby/fx.js'
@@ -17,6 +17,8 @@ import { createKitchenHud } from '../ui/kitchenHud.js'
 import { createGun } from './anomaly.js'
 import { createShooting } from './shooting.js'
 import { createNight } from './night.js'
+import * as progress from '../progress.js'
+import { settings as bloxitySettings } from '../bloxity.js'
 
 // The playable pizzeria. Loop: grab dough (pile / conveyor) -> prep table (roll, sauce, cheese by
 // hand, prep.js) -> oven (peel in, bake, peel out, back to your hands) -> sell to a customer at the
@@ -30,32 +32,57 @@ export const KITCHEN_SKY = {
 }
 
 const STAGES = ['dough', 'rolled', 'sauced', 'cheesed', 'baked']
-const SAVE_KEY = 'cookpizzas.kitchen'
-function loadSave() {
-  const def = { cash: KITCHEN.startCash, owned: [], day: 1, minutes: KITCHEN.clock.start, dough: KITCHEN.doughStart, sold: 0, today: 0, goalClaimed: false, conveyor: false, gun: false, anomalyTut: false, revives: 0, revivePass: false }
-  try {
-    return { ...def, ...JSON.parse(localStorage.getItem(SAVE_KEY) || '{}') }
-  } catch {
-    return def
-  }
+// Anomalies order slightly wrong ("Pepperonni??", "Mushrooom"): a tell for the careful chef.
+function glitchText(t) {
+  const chars = [...t]
+  const i = Math.max(2, Math.floor(chars.length * (0.4 + Math.random() * 0.4)))
+  chars.splice(i, 0, chars[i] ?? 'o')
+  return `${chars.join('')}${Math.random() < 0.5 ? '??' : ''}`
 }
 const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2)
 
-export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, player, setStunned, lighting }) {
+// teamSize(): chefs in the kitchen including you (team cash bonus); onTitle(): the name tag changed.
+// friendHere(): a Bloxity friend shares this kitchen; teamGoal(): { done, count } or null;
+// onSale(): a pizza was sold (counts toward the team goal on the server).
+export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, player, setStunned, lighting, teamSize = () => 1, onTitle = () => {}, friendHere = () => false, teamGoal = () => null, onSale = () => {} }) {
   const K = KITCHEN
   const O = K.origin
+  const P = progress.P
+  const S = progress.S // the kitchen run (progress.js saves it with the profile)
+  const owns = (id) => S.owned.includes(id)
+  const perks = () => progress.perks()
+  const goldenChance = () => K.goldenChance * perks().golden
+  // Recipes: the chain in KITCHEN.recipes + this season's limited one. The HUD picker (S.recipeSel)
+  // chooses what goes on new pizzas: '' = the best owned, 'plain' = cheese only.
+  const SEASON = progress.season()
+  const RECIPES = SEASON ? [...K.recipes, { ...SEASON.recipe, season: true }] : K.recipes
+  const ownedRecipes = () => RECIPES.filter((r) => owns(r.id)).sort((a, b) => a.bonus - b.bonus)
+  const recipe = () => {
+    if (S.recipeSel === 'plain') return null
+    const own = ownedRecipes()
+    return own.find((r) => r.id === S.recipeSel) ?? own[own.length - 1] ?? null
+  }
+  const recipeChoices = () => ['plain', ...ownedRecipes().map((r) => r.id)]
+  const recipeName = (id) => (id === 'plain' ? 'Cheese' : RECIPES.find((r) => r.id === id)?.name ?? 'Pizza')
+  const RECIPE_EM = { plain: '🧀', toppings: '🍕', mushroom: '🍄', bbq: '🍗', midnight: '🌙', pumpkin: '🎃', holiday: '🎄' }
+  function cycleRecipe() {
+    const ch = recipeChoices()
+    const cur = recipe()?.id ?? 'plain'
+    S.recipeSel = ch[(ch.indexOf(cur) + 1) % ch.length]
+    dirty = true
+    sfx.click()
+    hud.toast(`New pizzas: ${RECIPE_EM[S.recipeSel] ?? '🍕'} ${recipeName(S.recipeSel)}`)
+  }
   const fx = createFx(scene, preset.particles ?? 1)
   const room = buildRoom(scene, { shadows: preset.shadows })
   const root = room.root
-  const pile = buildPile(root)
-  const conveyor = buildConveyor(root, room.solid, fx, { toppings: () => owns('toppings'), golden: () => Math.random() < K.goldenChance })
+  const pile = buildPile(root, { goldenChance })
+  const conveyor = buildConveyor(root, room.solid, fx, { toppings: recipe, golden: () => Math.random() < goldenChance() })
   const custHooks = {}
   const customers = createCustomers(root, room, custHooks)
   const guide = createGuide(root)
   const street = createStreet(root)
   const ui = createKitchenHud(hud)
-  const S = loadSave()
-  const owns = (id) => S.owned.includes(id)
   // The conveyor line: the belt (free), then each machine in order; one green pad at a time.
   const BUILDS = [{ id: 'conveyor', name: 'Conveyor', price: 0, desc: K.conveyor.desc }, ...K.machines]
   const isBuilt = (b) => (b.id === 'conveyor' ? conveyor.built : conveyor.has(b.id))
@@ -102,18 +129,16 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     ui.banner(`${b.name} built!`, b.desc)
     padArmed = false
     showPads()
+    if (S.tut === 'buy') finishTutorial()
     return true
   }
   let dirty = false
   const save = () => {
     dirty = false
-    try {
-      localStorage.setItem(SAVE_KEY, JSON.stringify(S))
-    } catch {
-      // storage blocked: progress lives for this session only
-    }
+    progress.save()
   }
-  const speedMult = () => (owns('vacuum') ? 1.5 : 1)
+  // prep + oven speed: the Dough Vacuum and the Chef class
+  const speedMult = () => (owns('vacuum') ? 1.5 : 1) * perks().work
 
   // --- Hands ----------------------------------------------------------------------------------------------
   const m = materials()
@@ -292,8 +317,27 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     oven.t = 0
     fly(item, peelAnchor, { dur: 0.45, arc: 0.35 })
   }
-  const bakeTime = () => K.bake / speedMult()
+  const bakeTime = () => K.bake / (speedMult() * perks().oven)
   const wp = new Vector3()
+  // Takes the pizza out after the ding: the bake score is how soon you pulled it.
+  function pullOven(burnt = false) {
+    if (oven.state !== 'done' || !oven.item) return false
+    const Q = K.quality
+    const item = oven.item
+    item.burnt = burnt
+    item.bakeScore = burnt ? 0 : oven.t <= Q.perfect ? 1 : Q.overBake
+    oven.state = 'unload'
+    oven.t = 0
+    if (burnt) {
+      sfx.error()
+      ui.banner('BURNT!', 'Pull it out right after the ding next time', 'red')
+      progress.bookAdd('kitchen', 'burnt')
+    } else if (item.bakeScore === 1) {
+      sfx.perfect()
+      ui.banner('PERFECT BAKE!', starsText(starsOf(item)), 'green')
+    } else ui.banner('A bit over-baked', starsText(starsOf(item)))
+    return true
+  }
   function updateOven(dt, t, feet) {
     oven.t += dt
     const st = oven.state
@@ -354,12 +398,23 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
         fx.glow.emit({ pos: [wp.x + fx.rnd(-0.4, 0.4), wp.y + 0.1, wp.z + fx.rnd(-0.4, 0.4)], vel: [0, 0.3, 0], life: 0.6, size: 0.1, color: '#ffe066', shape: fx.SPARK, twinkle: 12 })
       }
       if (k >= 1) {
+        // Ding: it is done. Pull it now (E at the oven) for a perfect bake; it over-bakes, then burns.
         item.setStage('baked')
-        oven.state = 'unload'
+        oven.state = 'done'
         oven.t = 0
         sfx.ding()
         fx.burst(ox + O.x, 1.6, oz + O.z + 1.1, { n: 18, speed: [0.3, 1], up: 1.2, color: '#ffffff', layer: 'soft', size: [0.2, 0.4], life: [0.8, 1.4], gravity: 0.6, shape: fx.DOT })
+        ui.banner('PULL IT NOW!', 'Take it out of the oven for a perfect bake', '')
       }
+    } else if (st === 'done') {
+      peelTo(peelLean.p, peelLean.r.x, peelLean.r.y, Math.min(1, dt * 5))
+      const Q = K.quality
+      if (oven.t > Q.perfect) item.overbake(Math.min(1, (oven.t - Q.perfect) / (Q.overdone - Q.perfect)))
+      if (oven.t > Q.perfect && Math.random() < dt * (2 + oven.t)) {
+        item.obj.getWorldPosition(wp)
+        fx.soft.emit({ pos: [wp.x + fx.rnd(-0.3, 0.3), wp.y + 0.1, wp.z + fx.rnd(-0.3, 0.3)], vel: [0, 0.6, 0.2], life: 1.6, size: 0.18, grow: 2.2, color: oven.t > Q.overdone * 0.8 ? '#2a2a2a' : '#8a8a8a', alpha: 0.4 })
+      }
+      if (oven.t > Q.overdone) pullOven(true) // burnt: the oven spits it out
     } else if (st === 'unload') {
       if (oven.t < 0.5) {
         peelTo(front, 0, 0, Math.min(1, dt * 12))
@@ -399,12 +454,128 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     return Math.min(c.max, 1 + Math.floor(playTime / c.every) * c.step)
   }
   const streakMult = () => 1 + Math.min(K.streak.max - 1, streak * K.streak.step)
-  function priceOf(item, vip) {
-    let p = K.pizzaPrice + (item.toppings ? K.toppingsBonus : 0)
+  const teamMult = () => 1 + Math.max(0, teamSize() - 1) * PROGRESS.teamBonus
+  const boostMult = () => (progress.boostLeft() > 0 ? PROGRESS.boostMult : 1)
+  // everything that multiplies kitchen cash on top of the play-time multiplier
+  const friendMult = () => (friendHere() ? 1 + PROGRESS.friendBonus : 1)
+  const bonusMult = () => perks().cash * progress.rebirthMult() * teamMult() * boostMult() * friendMult()
+  // --- Quality: 1..3 stars from prep speed + oven timing ------------------------------------------
+  function qualityOf(item) {
+    const Q = K.quality
+    const prep = item.machine ? Q.machinePrep : Math.max(0, Math.min(1, 1 - (item.prepTime - Q.parPrep) / (Q.slowPrep - Q.parPrep)))
+    const bake = item.bakeScore ?? 0.7 // the conveyor oven: a steady, decent bake
+    return (prep + bake) / 2
+  }
+  function starsOf(item) {
+    if (item.burnt) return 1
+    const q = qualityOf(item)
+    const st = K.quality.stars
+    return q >= st[1] ? 3 : q >= st[0] ? 2 : 1
+  }
+  const starsText = (n) => `${'★'.repeat(n)}${'☆'.repeat(3 - n)}`
+  // recipe id of a pizza ('plain' = cheese only)
+  const recipeIdOf = (item) => (item.toppings ? (typeof item.toppings === 'object' ? item.toppings.id : 'toppings') : 'plain')
+  // c (optional): the customer, for orders / types. Returns the price; `why` collects bonus labels.
+  function priceOf(item, vip, c = null, why = []) {
+    const pk = perks()
+    const top = item.toppings ? (typeof item.toppings === 'object' ? item.toppings.bonus : K.toppingsBonus) : 0
+    let p = K.pizzaPrice + top + pk.flat
     if (item.golden) p *= K.goldenMult
     if (owns('mixer')) p *= 2
-    if (vip) p *= K.bell.mult
-    return Math.round(p * mult() * streakMult())
+    if (vip) p *= K.bell.mult + pk.vip
+    const stars = starsOf(item)
+    p *= K.quality.tips[stars - 1]
+    if (item.burnt) p *= K.quality.burntMult
+    if (c) {
+      const T = K.customerTypes
+      if (c.order) {
+        const right = c.order === recipeIdOf(item)
+        p *= right ? K.orders.right : K.orders.wrong
+        why.push(right ? 'RIGHT ORDER' : 'WRONG ORDER')
+      }
+      if (c.kind === 'kid') {
+        p *= T.kid.tip
+        why.push('KID TIP')
+      } else if (c.kind === 'regular') {
+        p *= T.regular.tip
+        why.push('REGULAR')
+      } else if (c.kind === 'critic') {
+        const ok = stars >= T.critic.needStars
+        p *= ok ? T.critic.mult : T.critic.miss
+        why.push(ok ? 'CRITIC LOVED IT' : 'CRITIC UNIMPRESSED')
+      }
+    }
+    return Math.round(p * mult() * streakMult() * bonusMult())
+  }
+  // Pizzeria rating (1..5): nudged toward each pizza's stars (x5/3).
+  function rate(stars) {
+    const R = K.rating
+    S.rating = Math.max(1, Math.min(5, S.rating + ((stars / 3) * 5 - S.rating) * R.weight))
+  }
+  const ratingRate = () => {
+    const R = K.rating
+    return R.rateAt1 + ((S.rating - 1) / 4) * (R.rateAt5 - R.rateAt1)
+  }
+  // $ earned over the last stretch of play (the Manager's pay rate, progress.trackEarnRate)
+  const rateWindow = { earned: 0, t: 0 }
+  // First-time tutorial: the first thing built or bought after the first sale pays a bonus.
+  function finishTutorial() {
+    if (S.tut === 'done') return
+    S.tut = 'done'
+    const R = PROGRESS.tutorialReward
+    S.cash += R.cash
+    progress.addWins(R.wins)
+    ui.setCash(S.cash, true)
+    setTimeout(() => ui.banner('Your first upgrade!', `Bonus: +$${R.cash}  ·  +${R.wins} Wins. Keep upgrading to earn more!`, 'green'), 2600)
+  }
+  // Every $ the kitchen pays goes through here: today's goal, lifetime stats and the Wins share.
+  function earn(n, kind = 'sale') {
+    n = Math.round(n)
+    if (!(n > 0)) return
+    S.cash += n
+    S.todayEarn = (S.todayEarn || 0) + n
+    P.stats.earned += n
+    if (kind === 'catch') S.todayCatch = (S.todayCatch || 0) + 1
+    S.dayStats.earned += n
+    S.dayStats.wins += progress.winsFromCash(n)
+    rateWindow.earned += n
+    dirty = true
+    ui.setCash(S.cash, true)
+    checkGoal()
+  }
+  // --- Daily goal: one per in-game day; the kind rotates so days differ ---------------------------
+  function goalOf(day) {
+    const G = K.goals
+    const kinds = ['sell', 'earn', 'sell', 'streak', 'catch']
+    let kind = day <= 2 ? 'sell' : kinds[day % kinds.length]
+    if (kind === 'catch' && !S.anomalyTut) kind = 'sell'
+    const reward = day * G.reward
+    if (kind === 'earn') {
+      const count = day * G.earnPerDay
+      return { kind, count, reward, text: `Earn $${count.toLocaleString()}`, done: S.todayEarn || 0 }
+    }
+    if (kind === 'streak') {
+      const count = Math.min(G.streakCap, 2 + Math.floor(day / 3))
+      return { kind, count, reward, text: `Sell ${count} in a row`, done: S.todayStreak || 0 }
+    }
+    if (kind === 'catch') {
+      const count = Math.min(G.catchCap, 1 + Math.floor(day / 6))
+      return { kind, count, reward, text: `Catch ${count} anomal${count > 1 ? 'ies' : 'y'}`, done: S.todayCatch || 0 }
+    }
+    const count = Math.min(G.sellCap, day * 2)
+    return { kind: 'sell', count, reward, text: `Sell ${count} pizzas`, done: S.today }
+  }
+  function checkGoal() {
+    const g = goalOf(S.day)
+    if (S.goalClaimed || g.done < g.count) return
+    S.goalClaimed = true
+    S.cash += g.reward
+    P.stats.earned += g.reward
+    const wins = progress.addWins(PROGRESS.goalWins * S.day)
+    dirty = true
+    ui.setCash(S.cash, true)
+    sfx.fanfare()
+    ui.banner('Daily goal complete!', `+$${g.reward.toLocaleString()}  ·  +${wins.toLocaleString()} Wins`)
   }
   const tmpL = new Vector3()
   function sell(c) {
@@ -441,30 +612,52 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       dur: 0.45,
       arc: 0.45,
       onDone() {
-        const money = priceOf(item, c.vip)
+        const why = []
+        const money = priceOf(item, c.vip, c, why)
+        const stars = starsOf(item)
+        const rid = recipeIdOf(item)
+        const rightOrder = !c.order || c.order === rid
         item.obj.parent?.remove(item.obj)
         item.dispose()
         root.remove(anchor)
-        customers.serve(c)
+        // their reaction: stars, the order, the critic
+        const T = K.customerTypes
+        const line =
+          c.kind === 'critic' ? (stars >= T.critic.needStars ? 'Magnifique! 5 stars!' : 'Hmm... mediocre.') : !rightOrder ? "That's not what I ordered..." : item.burnt ? 'Is this... burnt?' : stars === 3 ? 'PERFECT!! ★★★' : null
+        customers.serve(c, line)
         streak = streakT > 0 ? streak + 1 : 1
         streakT = K.streak.window
-        S.cash += money
         S.sold++
         S.today++
-        dirty = true
+        S.todayStreak = Math.max(S.todayStreak || 0, streak)
+        P.stats.sold++
+        rate(c.kind === 'critic' && stars < T.critic.needStars ? 1 : rightOrder ? stars : Math.max(1, stars - 1))
+        // lifetime counters (achievements, quests) + the collection book
+        progress.count('sold')
+        if (stars === 3) progress.count('perfect')
+        if (item.golden) progress.count('golden')
+        if (c.vip) progress.count('vips')
+        if (c.order && rightOrder) progress.count('orders')
+        if (c.kind === 'kid') progress.count('kids')
+        if (c.kind === 'critic' && stars >= T.critic.needStars) progress.count('critics')
+        progress.bookAdd('recipes', rid)
+        progress.bookAdd('customers', c.vip ? 'vip' : c.kind || 'normal')
+        if (item.golden) progress.bookAdd('kitchen', 'golden')
+        if (stars === 3) progress.bookAdd('kitchen', 'perfect')
+        P.regulars[c.name] = (P.regulars[c.name] || 0) + 1
+        S.dayStats.sold++
+        S.dayStats.stars += stars
+        S.dayStats.best = Math.max(S.dayStats.best, streak)
+        if (stars === 3) S.dayStats.perfect++
+        if (S.tut === '') S.tut = 'buy'
+        onSale()
         sfx.cash()
         const w = new Vector3(c.x + O.x, 1.4, c.z + O.z)
         fx.burst(w.x, w.y, w.z, { n: 30, speed: [1.5, 3.5], up: 2.5, colors: ['#ffe14a', '#7dff6a', '#ffffff'], size: [0.08, 0.16], life: [0.6, 1.1], gravity: -6 })
-        ui.popMoney(money, c.vip)
-        ui.setCash(S.cash, true)
-        const g = K.goal(S.day)
-        if (!S.goalClaimed && S.today >= g.count) {
-          S.goalClaimed = true
-          S.cash += g.reward
-          ui.setCash(S.cash, true)
-          sfx.fanfare()
-          ui.banner('Daily goal complete!', `+$${g.reward.toLocaleString()}`)
-        }
+        if (c.vip) vipShow(c)
+        else if (stars === 3) fx.burst(w.x, w.y + 0.6, w.z, { n: 16, speed: [1, 2.5], up: 2, color: '#ffe066', size: [0.14, 0.24], life: [0.7, 1.1], gravity: -3, shape: fx.SPARK })
+        ui.popMoney(money, c.vip, `${starsText(stars)}${why.length ? `  ${why.join(' · ')}` : ''}`)
+        earn(money)
       },
     })
   }
@@ -575,15 +768,35 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     ui.setCash(S.cash, true)
     ui.banner(`${up.name}!`, up.desc)
     refreshBoard()
+    if (S.tut === 'buy') finishTutorial()
     return true
   }
   function refreshBoard() {
     for (const b of boardItems) b.lbl.set(owns(b.id) ? `${b.up.name}  OWNED` : `${b.up.name}  $${b.up.price.toLocaleString()}`, owns(b.id) ? SCHEMES.green : SCHEMES.cyan)
   }
   refreshBoard()
-  function ringBell() {
+  // A signed-in player's server save replaced S (progress.js): build what it owns, re-read the rest.
+  progress.onChange(() => {
+    if (S.conveyor && !conveyor.built) conveyor.build(false)
+    for (const mc of K.machines) if (owns(mc.id) && !conveyor.has(mc.id)) conveyor.buildMachine(mc.id, false)
+    showPads()
+    refreshBoard()
+    ui.setCash(S.cash)
+    ui.setGun(S.gun, gunOut)
+    lastDayMinute = -1
+  })
+  // Spark Trail (lobby shop): golden sparkles behind you while you move.
+  let trailT = 0
+  function trail(dt) {
+    if (Math.hypot(player.velocity.x, player.velocity.z) < 0.5) return
+    trailT += dt
+    const p = player.renderPosition
+    for (; trailT > 0.035; trailT -= 0.035) fx.glow.emit({ pos: [p.x + fx.rnd(-0.3, 0.3), p.y + fx.rnd(0.05, 0.5), p.z + fx.rnd(-0.3, 0.3)], vel: [0, fx.rnd(0.3, 0.9), 0], life: fx.rnd(0.5, 0.9), size: fx.rnd(0.05, 0.1), color: Math.random() < 0.6 ? '#ffe066' : '#ffffff', shape: fx.SPARK, twinkle: 10, gravity: -0.5 })
+  }
+  function ringBell(auto = false) {
     if (vipCooldown > 0) return
     if (S.cash < K.bell.price) {
+      if (auto) return
       sfx.error()
       hud.toast(`The VIP bell costs $${K.bell.price}`)
       return
@@ -591,19 +804,148 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     S.cash -= K.bell.price
     dirty = true
     ui.setCash(S.cash, true)
-    vipCooldown = K.bell.cooldown
+    vipCooldown = Math.max(5, K.bell.cooldown - perks().bellCd)
     sfx.bell()
     customers.callVip()
     room.bell.dome.position.y = 0.03
-    hud.toast(`A VIP is on the way! They pay ${K.bell.mult}x`)
+    hud.toast(`${auto ? 'VIP Sign: ' : ''}A VIP is on the way! They pay ${K.bell.mult + perks().vip}x`)
+  }
+
+  // Recipes: bought in order (the best owned goes on every pizza); Midnight needs a night survived.
+  function recipeLock(r, i) {
+    if (owns(r.id)) return 'Owned'
+    if (i > 0 && !r.season && !owns(RECIPES[i - 1].id)) return `After ${RECIPES[i - 1].name}`
+    if (r.night && P.stats.bestNight < r.night) return `Survive night ${r.night}`
+    return null
+  }
+  function buyRecipe(i) {
+    const r = RECIPES[i]
+    if (!r || recipeLock(r, i)) return false
+    if (S.cash < r.price) {
+      sfx.error()
+      hud.toast(`Need $${(r.price - S.cash).toLocaleString()} more`)
+      return false
+    }
+    S.cash -= r.price
+    S.owned.push(r.id)
+    save()
+    sfx.cash()
+    ui.setCash(S.cash, true)
+    ui.banner(`${r.name}!`, r.desc)
+    if (S.tut === 'buy') finishTutorial()
+    return true
+  }
+
+  ui.onRecipe(cycleRecipe)
+
+  // Cosmetics (lobby shop): the kitchen theme tints walls / trim / counter; the box colour.
+  const mats = materials()
+  const BASE = { wall: mats.wall.color.clone(), trim: mats.trim.color.clone(), counter: mats.counterRed.color.clone(), box: mats.pizzaBox?.color.clone() }
+  function applyCosmetics() {
+    const th = progress.cosm('theme')
+    mats.wall.color.copy(BASE.wall)
+    mats.trim.color.copy(BASE.trim)
+    mats.counterRed.color.copy(BASE.counter)
+    if (th?.wall) mats.wall.color.set(th.wall)
+    if (th?.trim) mats.trim.color.set(th.trim)
+    if (th?.counter) mats.counterRed.color.set(th.counter)
+    const bx = progress.cosm('box')
+    if (bx?.color) mats.pizzaBox.color.set(bx.color)
+    else mats.pizzaBox.color.copy(BASE.box)
+  }
+  applyCosmetics()
+
+  // The Manager's pay for the time you were away (shown when you next walk in).
+  let managerNote = progress.managerPay()
+
+  // The cheapest thing you can buy next (the HUD's NEXT bar).
+  function nextUnlock() {
+    const c = []
+    const ni = nextBuild()
+    if (ni >= 0 && BUILDS[ni].price) c.push(BUILDS[ni])
+    for (const u of K.upgrades) if (!owns(u.id)) c.push(u)
+    RECIPES.forEach((r, i) => {
+      if (!recipeLock(r, i)) c.push(r)
+    })
+    if (owns('mixer')) c.push({ name: `Rebirth ${P.rebirths + 1}`, price: progress.rebirthPrice() })
+    return c.sort((a, b) => a.price - b.price)[0] ?? null
+  }
+
+  // End of a day: what you did, and what is next.
+  function daySummary(d) {
+    if (hud.isPanelOpen() || prep.active) return setTimeout(() => daySummary(d), 2500)
+    const avg = d.sold ? d.stars / d.sold : 0
+    const nx = nextUnlock()
+    const tile = (em, label, v) => `<div class="card"><div class="em">${em}</div><div class="kdesc">${label}</div><div class="t" style="font-size:inherit">${v}</div></div>`
+    hud.showPanel(
+      `<h2 class="t">DAY ${d.day} COMPLETE!</h2><p class="sub">${'★'.repeat(Math.round(avg))}${'☆'.repeat(3 - Math.round(avg))}  average pizza  ·  rating ${S.rating.toFixed(1)}★</p>
+      <div class="grid">${tile('🍕', 'Pizzas sold', d.sold)}${tile('💵', 'Cash earned', `$${d.earned.toLocaleString()}`)}${tile('🪙', 'Wins earned', d.wins.toLocaleString())}${tile('⭐', '3-star pizzas', d.perfect)}${tile('🔥', 'Best streak', d.best)}${tile('📅', 'Next day', goalOf(S.day).text)}</div>
+      ${nx ? `<p class="sub">NEXT UNLOCK: <b>${nx.name}</b>  $${Math.min(S.cash, nx.price).toLocaleString()} / $${nx.price.toLocaleString()}</p><div class="k-sumbar"><div style="width:${Math.round(Math.min(1, S.cash / nx.price) * 100)}%"></div></div>` : ''}`,
+    )
+    sfx.fanfare()
+  }
+
+  // VIP served: a spotlight on them, coins raining over the counter and a cheer.
+  const spot = new Mesh(new CylinderGeometry(0.25, 1.3, 4.2, 24, 1, true), new MeshBasicMaterial({ color: '#fff3b0', transparent: true, opacity: 0, depthWrite: false, blending: AdditiveBlending, side: DoubleSide }))
+  spot.visible = false
+  root.add(spot)
+  let spotT = 0
+  function vipShow(c) {
+    spot.position.set(c.x, 2.1, c.z)
+    spot.visible = true
+    spotT = 2.2
+    sfx.cheer()
+    for (let i = 0; i < 3; i++) setTimeout(() => fx.burst(c.x + O.x + fx.rnd(-1, 1), 3.6, c.z + O.z + fx.rnd(-1, 1), { n: 26, speed: [0.5, 2], up: 0, colors: ['#ffd23a', '#fff2a0', '#ffb300'], size: [0.1, 0.18], life: [1, 1.6], gravity: -9, shape: fx.SPARK }), i * 220)
+    ui.banner('VIP SERVED!', 'They loved it!', 'green')
+  }
+  function updateSpot(dt) {
+    if (!spot.visible) return
+    spotT -= dt
+    spot.material.opacity = Math.max(0, Math.min(0.35, spotT * 0.3))
+    spot.rotation.y += dt
+    if (spotT <= 0) spot.visible = false
+  }
+
+  // Rebirth: needs the Golden Mixer + the price. Cash, day and the kitchen upgrades + recipes reset;
+  // the conveyor line, revives and Wins stay; +cash forever and Wins now.
+  let rebirthArmed = false
+  function rebirthReady() {
+    return owns('mixer') && S.cash >= progress.rebirthPrice()
+  }
+  function rebirth() {
+    if (!rebirthReady()) return false
+    P.rebirths++
+    progress.checkAchievements()
+    const wins = progress.addWins(PROGRESS.rebirth.wins * P.rebirths)
+    const keep = new Set(K.machines.map((mc) => mc.id))
+    S.owned = S.owned.filter((id) => keep.has(id))
+    S.cash = K.startCash
+    S.day = 1
+    S.minutes = K.clock.start
+    S.today = S.todayEarn = S.todayStreak = S.todayCatch = 0
+    S.goalClaimed = false
+    playTime = 0
+    streak = 0
+    lastDayMinute = -1
+    night.onLeave()
+    save()
+    progress.flush()
+    refreshBoard()
+    ui.setCash(S.cash, true)
+    sfx.fanfare()
+    ui.banner(`REBIRTH ${P.rebirths}!`, `+${Math.round(PROGRESS.rebirth.cashBonus * 100 * P.rebirths)}% cash forever  ·  +${wins.toLocaleString()} Wins`, 'green')
+    onTitle()
+    night.onEnter(S.minutes, S.day)
+    return true
   }
 
   // Night gear: revive packs + the revive pass ($ only, never gems/Robux).
-  function nightRows() {
+  function nightRows(row) {
+    const gear = K.upgrades.filter((u) => u.night).map(row).join('')
     const R = K.night.revive
     const pack = `<div class="card"><div class="t" style="font-size:inherit">${R.packCount} Revives</div><div class="kdesc">Get back up when something gets you at night (you have ${S.revives ?? 0})</div><span class="kcash">$${R.packPrice.toLocaleString()}</span><button class="go hit" data-night="pack" ${S.cash >= R.packPrice ? '' : 'disabled'}>${S.cash >= R.packPrice ? 'Buy' : 'Need $'}</button></div>`
-    const pass = `<div class="card"><div class="t" style="font-size:inherit">Revive Pass</div><div class="kdesc">Every revive is free, forever</div><span class="kcash">$${R.passPrice.toLocaleString()}</span><button class="go hit" data-night="pass" ${S.revivePass || S.cash < R.passPrice ? 'disabled' : ''}>${S.revivePass ? 'Owned' : S.cash >= R.passPrice ? 'Buy' : 'Need $'}</button></div>`
-    return `<h3 class="t" style="font-size:inherit;margin:0.6em 0 0.3em">NIGHT GEAR</h3><div class="grid">${pack}${pass}</div>`
+    const pass = `<div class="card"><div class="t" style="font-size:inherit">Revive Pass</div><div class="kdesc">+${R.passFree} free revive every night, forever</div><span class="kcash">$${R.passPrice.toLocaleString()}</span><button class="go hit" data-night="pass" ${S.revivePass || S.cash < R.passPrice ? 'disabled' : ''}>${S.revivePass ? 'Owned' : S.cash >= R.passPrice ? 'Buy' : 'Need $'}</button></div>`
+    return `<h3 class="t" style="font-size:inherit;margin:0.6em 0 0.3em">NIGHT GEAR</h3><div class="grid">${gear}${pack}${pass}</div>`
   }
   function buyNight(kind) {
     const R = K.night.revive
@@ -635,9 +977,36 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       const have = owns(u.id)
       return `<div class="card"><div class="t" style="font-size:inherit">${u.name}</div><div class="kdesc">${u.desc}</div><span class="kcash">$${u.price.toLocaleString()}</span><button class="go hit" data-id="${u.id}" ${have || S.cash < u.price ? 'disabled' : ''}>${have ? 'Owned' : S.cash >= u.price ? 'Buy' : 'Need $'}</button></div>`
     }
+    const recipeRow = (r, i) => {
+      const lock = recipeLock(r, i)
+      const can = !lock && S.cash >= r.price
+      return `<div class="card"><div class="t" style="font-size:inherit">${r.name}</div><div class="kdesc">${r.desc}</div><span class="kcash">$${r.price.toLocaleString()}</span><button class="go hit" data-recipe="${i}" ${can ? '' : 'disabled'}>${lock ?? (can ? 'Buy' : 'Need $')}</button></div>`
+    }
+    const H = (t) => `<h3 class="t" style="font-size:inherit;margin:0.6em 0 0.3em">${t}</h3>`
+    const rbPrice = progress.rebirthPrice()
+    const rbNext = Math.round(PROGRESS.rebirth.cashBonus * 100 * (P.rebirths + 1))
+    const rbLabel = !owns('mixer') ? 'Needs Golden Mixer' : S.cash < rbPrice ? 'Need $' : rebirthArmed ? 'Tap again to confirm' : 'Rebirth'
+    const rebirthCard = `<div class="card ${rebirthArmed ? 'sel' : ''}"><div class="t" style="font-size:inherit">Rebirth ${P.rebirths + 1}</div><div class="kdesc">+${rbNext}% cash forever and +${(PROGRESS.rebirth.wins * (P.rebirths + 1)).toLocaleString()} Wins. Resets cash, day, upgrades and recipes (the conveyor line, revives and Wins stay)</div><span class="kcash">$${rbPrice.toLocaleString()}</span><button class="go hit" data-rebirth="1" ${rebirthReady() ? '' : 'disabled'}>${rbLabel}</button></div>`
     hud.showPanel(
-      `<h2 class="t">KITCHEN SHOP</h2><p class="sub">Your cash: <span class="kcash">$${S.cash.toLocaleString()}</span></p><div class="grid">${K.upgrades.map(row).join('')}</div><h3 class="t" style="font-size:inherit;margin:0.6em 0 0.3em">CONVEYOR LINE</h3><div class="grid">${BUILDS.map(lineRow).join('')}</div>${nightRows()}`,
+      `<h2 class="t">KITCHEN SHOP</h2><p class="sub">Your cash: <span class="kcash">$${S.cash.toLocaleString()}</span>  ·  Wins: ${P.wins.toLocaleString()}  ·  Rating ${S.rating.toFixed(1)}★${P.rebirths ? `  ·  Rebirth bonus x${progress.rebirthMult().toFixed(2)}` : ''}</p>${H('UPGRADES')}<div class="grid">${K.upgrades.filter((u) => !u.night).map(row).join('')}</div>${H(`RECIPES${SEASON ? ` · ${SEASON.name}` : ''} <span class="kdesc">(pick what goes on new pizzas with the recipe button or T)</span>`)}<div class="grid">${RECIPES.map(recipeRow).join('')}</div>${H('CONVEYOR LINE')}<div class="grid">${BUILDS.map(lineRow).join('')}</div>${nightRows(row)}${H('REBIRTH')}<div class="grid">${rebirthCard}</div>`,
       (panel) => {
+        panel.querySelectorAll('.go[data-recipe]').forEach((b) =>
+          b.addEventListener('click', () => {
+            if (buyRecipe(+b.dataset.recipe)) shopPanel()
+          }),
+        )
+        panel.querySelectorAll('.go[data-rebirth]').forEach((b) =>
+          b.addEventListener('click', () => {
+            if (!rebirthArmed) {
+              rebirthArmed = true
+              setTimeout(() => (rebirthArmed = false), 4000)
+              sfx.click()
+              return shopPanel()
+            }
+            rebirthArmed = false
+            if (rebirth()) hud.closePanel()
+          }),
+        )
         panel.querySelectorAll('.go[data-night]').forEach((b) =>
           b.addEventListener('click', () => {
             if (buyNight(b.dataset.night)) shopPanel()
@@ -661,6 +1030,34 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
   const takeOut = COARSE_POINTER ? 'Tap the shotgun to take it out!' : 'Take out your shotgun! (Press 1)'
   let tutCalled = false
   custHooks.anomalyChance = () => (S.anomalyTut ? K.anomaly.chance : 0)
+  // customer arrival rate: Neon Sign, Billboard Ad, Delivery Scooter
+  // (and the pizzeria rating)
+  custHooks.rate = () => (1 + K.upgrades.reduce((a, u) => a + (u.rate && owns(u.id) ? u.rate : 0), 0) + perks().rate) * ratingRate()
+  // Who walks in: { kind, order, title, scale } (customers.js draws it). A name served often enough
+  // is a regular; kids and (from minDay) food critics are rolled; everyone orders a recipe you make.
+  custHooks.makeCustomer = (name, vip, anomaly) => {
+    const T = K.customerTypes
+    let kind = 'normal'
+    if (!vip && !anomaly) {
+      const r = Math.random()
+      if (S.day >= T.critic.minDay && r < T.critic.chance) kind = 'critic'
+      else if (r < T.critic.chance + T.kid.chance) kind = 'kid'
+      else if ((P.regulars[name] || 0) >= T.regular.after) kind = 'regular'
+    }
+    const ch = recipeChoices()
+    const order = ch.length > 1 ? ch[Math.floor(Math.random() * ch.length)] : null
+    const title = vip ? 'VIP CUSTOMER' : kind === 'critic' ? 'FOOD CRITIC' : kind === 'kid' ? 'KID' : kind === 'regular' ? 'REGULAR' : 'CUSTOMER'
+    let text = order ? `${RECIPE_EM[order] ?? '🍕'} ${recipeName(order)}` : ''
+    // an anomaly's order is always a little wrong (a tell)
+    if (anomaly && !anomaly.tutorial) text = glitchText(text || '🍕 Pizza')
+    if (kind === 'critic') text = `${text || '🍕'} ★★★ only!`
+    return { kind, order, title, text, patience: kind === 'kid' ? T.kid.patience : 0, scale: kind === 'kid' ? T.kid.scale : 1 }
+  }
+  // A kid waited too long: they leave, and the rating drops.
+  custHooks.onLeft = (c) => {
+    rate(1)
+    hud.toast(`${c.name} got tired of waiting!`)
+  }
   custHooks.onArrive = (c) => {
     if (c.anomaly && c.tutorial) {
       if (!S.gun) {
@@ -680,8 +1077,11 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     S.cash -= stolen
     dirty = true
     ui.setCash(S.cash, true)
-    ui.scare()
-    sfx.scream()
+    const lvl = bloxitySettings.jumpscares || 'Full'
+    if (lvl === 'Full') {
+      ui.scare()
+      sfx.scream()
+    } else if (lvl === 'Mild') sfx.heartbeat(0.6)
     fx.burst(c.x + O.x, 1.2, c.z + O.z, { n: 40, speed: [1, 3], up: 1.5, colors: ['#1a0610', '#4a0a1a', '#000000'], layer: 'soft', size: [0.3, 0.6], life: [0.8, 1.4], gravity: 0.5, shape: fx.DOT })
     setTimeout(() => ui.banner(`${why}!`, stolen > 0 ? `That was an anomaly. It stole $${stolen.toLocaleString()}` : 'That was an anomaly!', 'red'), 900)
   }
@@ -720,7 +1120,16 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     S,
     hooks: custHooks,
     save,
-    mult,
+    mult: () => mult() * bonusMult(),
+    earn,
+    onAnomalyKill(head) {
+      progress.count('anomalies')
+      progress.bookAdd('customers', 'anomaly')
+      if (head) {
+        progress.count('headshots')
+        progress.bookAdd('kitchen', 'headshot')
+      }
+    },
     markDirty: () => (dirty = true),
     firstPerson: () => firstPerson,
     feet: () => feetL,
@@ -742,12 +1151,43 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     player,
     api: {
       S,
-      mult,
+      mult: () => mult() * bonusMult(),
       save,
       addCash(n) {
+        if (n > 0) return earn(n, 'night')
         S.cash = Math.max(0, S.cash + n)
         dirty = true
         ui.setCash(S.cash, true)
+      },
+      goalText: () => goalOf(S.day).text,
+      // free revives every night: 1, +1 with the Revive Pass, + the Lucky Apron
+      freeRevives: () => 1 + (S.revivePass ? K.night.revive.passFree : 0) + perks().freeRevives,
+      gear: () => ({ lock: owns('lock'), generator: owns('generator'), flashlight: owns('flashlight') }),
+      scareLevel: () => bloxitySettings.jumpscares || 'Full',
+      // a night event survived: its book entry
+      eventSurvived(kind) {
+        progress.bookAdd('night', kind)
+      },
+      // Dawn after a survived night: Wins, best night, night titles. Returns the extra banner text.
+      nightSurvived(n, { bloodMoon = false, clean = false } = {}) {
+        progress.count('nights')
+        if (clean) progress.count('cleanNights')
+        if (bloodMoon) {
+          progress.count('bloodMoons')
+          progress.bookAdd('night', 'bloodmoon')
+        }
+        P.stats.bestNight = Math.max(P.stats.bestNight, n)
+        let wins = progress.addWins(PROGRESS.nightWins * n)
+        const t = PROGRESS.nightTitles.find((x) => x.night === n && !P.titles.includes(x.title))
+        if (t) {
+          P.titles.push(t.title)
+          P.title = t.title
+          wins += progress.addWins(t.wins)
+          onTitle()
+          setTimeout(() => ui.banner(`NEW TITLE: ${t.title.toUpperCase()}`, 'Shown over your name (change it at the Classes post)', 'green'), 2800)
+        }
+        dirty = true
+        return `+${wins.toLocaleString()} Wins`
       },
       popMoney: (n) => ui.popMoney(n),
       setStunned,
@@ -757,19 +1197,23 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
         prep.exit()
         endPrepUi()
       },
-      // Bled out: the run's cash, multiplier and day are gone (upgrades stay). Morning again.
+      // Bled out: half the cash (15% with the Cash Safe), the multiplier and the day are gone
+      // (upgrades stay). Morning again. Returns the cash lost.
       loseRun() {
-        S.cash = 0
+        const before = S.cash
+        S.cash = Math.round(S.cash * (owns('safe') ? K.night.safeKeep : K.night.keep))
+        const lostCash = before - S.cash
         playTime = 0
         streak = 0
         S.day = 1
         S.minutes = K.clock.start
-        S.today = 0
+        S.today = S.todayEarn = S.todayStreak = S.todayCatch = 0
         S.goalClaimed = false
         lastDayMinute = -1
         dirty = true
         save()
         ui.setCash(S.cash, true)
+        return lostCash
       },
     },
   })
@@ -827,6 +1271,7 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     // oven
     const ovenAt = [ox, 1.9, oz + 1.6]
     if (oven.state === 'idle' && hand === 'cheesed') cand({ kind: 'bake', name: 'Oven', action: 'Bake Pizza', at: ovenAt })
+    else if (oven.state === 'done') cand({ kind: 'pull', name: 'Oven', action: oven.t <= K.quality.perfect ? 'PULL NOW! (perfect)' : 'Pull it! (over-baking)', at: ovenAt, green: oven.t <= K.quality.perfect, reach: 4.5 })
     else if (oven.state === 'ready' && empty) cand({ kind: 'takeout', name: 'Oven', action: 'Take Pizza', at: ovenAt })
     else if (oven.state !== 'idle' && oven.state !== 'ready') cand({ kind: 'none', name: 'Oven', action: oven.state === 'bake' ? `Baking ${Math.round((oven.t / bakeTime()) * 100)}%` : 'Working...', at: ovenAt })
     else if (oven.state === 'idle' && hand && hand !== 'baked') cand({ kind: 'none', name: 'Oven', action: 'Add cheese first!', at: ovenAt })
@@ -896,6 +1341,7 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       fly(item, prep.anchor, { dur: 0.3, arc: 0.25, onDone: startPrep })
       setStunned(true)
     } else if (tg.kind === 'bake') startBake()
+    else if (tg.kind === 'pull') pullOven()
     else if (tg.kind === 'takeout') {
       const item = oven.item
       oven.item = null
@@ -911,7 +1357,7 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
   function grabPile(i) {
     const b = pile.balls[i]
     const golden = pile.take(i)
-    const item = new PizzaItem(golden, owns('toppings'))
+    const item = new PizzaItem(golden, recipe())
     item.obj.position.set(b.x + O.x, b.y - DOUGH_R * 0.5, b.z + O.z)
     scene.add(item.obj)
     S.dough = Math.max(0, S.dough - 1)
@@ -949,6 +1395,12 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     const tableT = { at: [K.prep, top + 0.1, isl.z], floor: [K.prep, isl.z + isl.depth / 2 + 1.1] }
     const ovenT = { at: [ox, 2.0, oz + 1.5], floor: [ox, oz + 2.9] }
     const hand = held?.stage
+    if (oven.state === 'done') return { i: 4, text: oven.t <= K.quality.perfect ? 'PULL your pizza out NOW!' : 'Hurry, it is burning!', icon: 'oven', target: ovenT }
+    if (S.tut === 'buy' && !hand && !tableItem) {
+      const n = nextBuild()
+      const pad = n >= 0 ? room.pads[n] : null
+      if (pad) return { i: 0, text: `Build your first upgrade: ${BUILDS[n].name}!`, icon: 'dough', target: { at: [pad.x, 1.2, pad.z], floor: [pad.x, pad.z] } }
+    }
     if (hand === 'dough' && conveyor.has('press') && conveyor.canLoad()) {
       const l = conveyor.loadLocal
       return { i: 1, text: 'Put it on the conveyor!', icon: 'dough', target: { at: [l[0], l[1] + 0.2, l[2]], floor: [l[0], l[2] - 1.3] } }
@@ -999,6 +1451,8 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     toggleGun() {
       setGunOut(!gunOut)
     },
+    // dev: the economy internals (price of a pizza, paying out, today's goal, rebirth)
+    dev: import.meta.env.DEV ? { priceOf, earn, goalOf, recipe, rebirth, mult, bonusMult, starsOf, oven, pullOven, PizzaItem, customers, daySummary, setPlayTime: (s) => (playTime = s), get held() { return held }, serve: (c, item) => { held = item; root.add(item.obj); sell(c) } } : null,
     // dev: unlock the shotgun
     giveGun() {
       S.gun = true
@@ -1014,12 +1468,20 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
     customers,
     setFirstPerson,
     // Called when the player walks in (from the lobby).
+    cycleRecipe,
+    applyCosmetics,
     enter() {
       ui.show(true)
       ui.setCash(S.cash)
       ui.setGun(S.gun, gunOut)
       setStunned(false)
       night.onEnter(S.minutes, S.day)
+      applyCosmetics()
+      if (managerNote) {
+        const m = managerNote
+        managerNote = null
+        setTimeout(() => ui.banner('YOUR MANAGER WORKED!', `+$${m.cash.toLocaleString()} while you were away (${m.minutes} min)`, 'green'), 900)
+      }
     },
     leave() {
       night.onLeave()
@@ -1057,14 +1519,17 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       // clock
       if (!night.freezeClock) S.minutes += dt * K.clock.minutesPerSecond
       if (S.minutes >= K.clock.end) {
+        const ended = { day: S.day, ...S.dayStats }
+        S.dayStats = { sold: 0, earned: 0, wins: 0, stars: 0, best: 0, perfect: 0 }
+        setTimeout(() => daySummary(ended), 3600)
         S.day++
         S.minutes = K.clock.start
-        S.today = 0
+        S.today = S.todayEarn = S.todayStreak = S.todayCatch = 0
         S.goalClaimed = false
-        const g = K.goal(S.day)
+        const g = goalOf(S.day)
         if (!night.dawn()) {
           sfx.fanfare()
-          ui.banner(`Day ${S.day}!`, `Today: sell ${g.count} pizzas (+$${g.reward.toLocaleString()})`)
+          ui.banner(`Day ${S.day}!`, `Today: ${g.text} (+$${g.reward.toLocaleString()})`)
         }
         dirty = true
       }
@@ -1074,8 +1539,11 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
         ui.setClock(shown, S.day)
       }
       for (const c of room.clocks) c.set(S.minutes)
-      const g = K.goal(S.day)
-      ui.setGoal(Math.min(S.today, g.count), g.count, g.reward, S.goalClaimed)
+      const g = goalOf(S.day)
+      ui.setGoal(Math.min(g.done, g.count), g.count, g.reward, S.goalClaimed, g.text, g.kind === 'earn')
+      ui.setExtras({ wins: P.wins, boost: progress.boostLeft(), team: teamSize() - 1, bonus: PROGRESS.teamBonus, rebirth: P.rebirths ? progress.rebirthMult() : 0, friend: friendHere(), goal: teamGoal() })
+      // VIP Sign: rings the bell by itself when it is ready and you can spare the cash
+      if (owns('autobell') && vipCooldown <= 0 && !customers.blocked && S.cash >= K.bell.price * K.bell.autoReserve) ringBell(true)
       ui.setDough(S.dough)
       ui.setCash(S.cash)
       const cm = K.cashMult
@@ -1149,13 +1617,37 @@ export function buildKitchen(scene, { preset, camera, canvas, playerGroup, hud, 
       target = prep.active || gunOut || night.busy ? null : findTarget()
       pile.highlight(target?.kind === 'pile' ? target.i : -1)
       // oven progress ring
-      if (oven.state === 'bake') {
+      // (after the ding it counts down to burnt: green while perfect, red after)
+      if (oven.state === 'bake' || oven.state === 'done') {
         tmpV.set(ox + O.x, 2.6, oz + O.z + 1.1).project(camera)
-        if (tmpV.z < 1) ui.setOvenRing((tmpV.x * 0.5 + 0.5) * window.innerWidth, (-tmpV.y * 0.5 + 0.5) * window.innerHeight, oven.t / bakeTime())
+        const done = oven.state === 'done'
+        const k = done ? 1 - oven.t / K.quality.overdone : oven.t / bakeTime()
+        if (tmpV.z < 1) ui.setOvenRing((tmpV.x * 0.5 + 0.5) * window.innerWidth, (-tmpV.y * 0.5 + 0.5) * window.innerHeight, k, done ? (oven.t <= K.quality.perfect ? 'perfect' : 'burning') : '')
         else ui.setOvenRing(0, 0, null)
       } else ui.setOvenRing(0, 0, null)
 
       fx.update(dt, camera, renderer)
+      if (perks().trail) trail(dt)
+      updateSpot(dt)
+      // recipe picker, rating, next unlock
+      const rc = recipeChoices()
+      const rid = recipe()?.id ?? 'plain'
+      ui.setRecipe(`${RECIPE_EM[rid] ?? '🍕'} ${recipeName(rid)} ▸`, rc.length > 1 && !prep.active)
+      ui.setRating(S.rating)
+      const nx = nextUnlock()
+      ui.setNext(nx ? (S.cash >= nx.price ? `NEXT: ${nx.name} · you can buy it! (B)` : `NEXT: ${nx.name}  $${S.cash.toLocaleString()} / $${nx.price.toLocaleString()}`) : '', nx ? S.cash / nx.price : 0)
+      // golden dough in the pile glints (easier to spot, colour-blind friendly)
+      if (Math.random() < dt * 3) {
+        const gb = pile.balls.filter((b) => b.golden && b.state === 'on')
+        const b = gb[Math.floor(Math.random() * gb.length)]
+        if (b) fx.glow.emit({ pos: [b.x + O.x + fx.rnd(-0.15, 0.15), b.y + 0.25, b.z + O.z + fx.rnd(-0.15, 0.15)], vel: [0, 0.4, 0], life: 0.8, size: 0.12, color: '#fff3a0', shape: fx.SPARK, twinkle: 12 })
+      }
+      // the Manager's pay rate: $ per minute over each minute of play
+      rateWindow.t += dt
+      if (rateWindow.t >= 60) {
+        progress.trackEarnRate(rateWindow.earned, rateWindow.t)
+        rateWindow.t = rateWindow.earned = 0
+      }
       saveT += dt
       if (saveT > 4) {
         saveT = 0

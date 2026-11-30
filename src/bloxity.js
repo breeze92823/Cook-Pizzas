@@ -2,7 +2,7 @@
 // here may throw when the SDK is missing: a blocked sdk.bloxity.io leaves the
 // game fully playable on the default avatar and keyboard controls.
 // Docs: https://docs.bloxity.io/#html5
-import { GAME_SLUG, GAME_TITLE, SETTINGS, DEV_MODE, coerceSetting } from './config.js'
+import { GAME_SLUG, GAME_TITLE, LEADERBOARDS, SETTINGS, DEV_MODE, coerceSetting } from './config.js'
 
 export function sdk() {
   if (DEV_MODE) return null
@@ -156,6 +156,13 @@ export function init() {
       if (typeof off === 'function') unsubscribers.push(off)
     }
     SDK.settings.triggerAll?.()
+
+    // Hosted leaderboards (the trophy button). The game server reports the scores from saves.
+    try {
+      Promise.resolve(SDK.leaderboard?.define?.(LEADERBOARDS)).catch((err) => console.warn('[bloxity] leaderboard.define failed', err))
+    } catch (err) {
+      console.warn('[bloxity] leaderboard.define failed', err)
+    }
 
     unsubscribers.push(SDK.auth.onUserChanged(onUser))
 
@@ -468,6 +475,21 @@ export function attachChatBubble(THREE, target, message, height = 2.6) {
     if (!chat?.attachBubble) return null
     const text = chat.bubbleText ? chat.bubbleText(message) : String(message?.text || '')
     return chat.attachBubble(THREE, target, text, { seconds: chat.bubbleSeconds || 4, height }) || null
+  } catch {
+    return null
+  }
+}
+
+// --- Leaderboards ------------------------------------------------------------------------------
+// The top rows of a hosted board (the plaza kiosks): [{ name, value, rank }], or null when the SDK /
+// board is unavailable. Never throws.
+export async function getBoardTop(board, limit = 10) {
+  try {
+    const lb = sdk()?.leaderboard
+    if (typeof lb?.getTop !== 'function') return null
+    const res = await lb.getTop(board, { limit })
+    if (!Array.isArray(res?.rows)) return null
+    return res.rows.slice(0, limit).map((r, i) => ({ name: String(r.displayName || r.username || 'Player'), value: Number(r.score) || 0, rank: Number(r.rank) || i + 1, userId: String(r.userId || '') }))
   } catch {
     return null
   }

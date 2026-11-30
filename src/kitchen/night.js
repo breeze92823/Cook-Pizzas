@@ -140,7 +140,9 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
   let nextT = 0 // s until the next event
   let lastKind = null
   let facelessDone = false // at most once a night
-  let freeUsed = false
+  let freeUsed = 0 // free revives used tonight (api.freeRevives() a night)
+  let bloodMoon = false // every N().bloodMoon.every-th night
+  let caughtTonight = false // for the "clean night" achievement
   let lost = false // bled out tonight (no dawn bonus)
   let ev = null // the current event
   let me = 'free' // 'free' | 'hidden' | 'scare' | 'down' | 'getup'
@@ -196,17 +198,24 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
     nightNo = day
     nextT = N().firstEvent
     facelessDone = false
-    freeUsed = false
+    freeUsed = 0
     lost = false
     lastKind = null
+    bloodMoon = day % N().bloodMoon.every === 0
+    caughtTonight = false
     lighting.blendNight(true)
     if (quiet) return
     sfx.nightFall()
     const U = N().unlock
     const sub = day === U.faceless ? 'NEW: The Faceless. When it knocks, HIDE in a locker!' : day === U.watcher ? "NEW: The Watcher. DON'T LOOK AT IT!" : day === U.shadow ? 'Something lives in the dark. If it comes: STAND STILL.' : 'Survive until midnight...'
-    ui.banner(`NIGHT ${day}`, sub, 'red')
-    flickerBurst(1.4)
+    if (bloodMoon) ui.banner(`BLOOD MOON · NIGHT ${day}`, `Everything comes faster tonight. Survive for ${N().bloodMoon.reward}x the dawn bonus!`, 'red')
+    else ui.banner(`NIGHT ${day}`, sub, 'red')
+    flickerBurst(bloodMoon ? 2.4 : 1.4)
   }
+  // seconds until the next event (a Blood Moon brings them faster)
+  const gapRnd = () => rnd(...N().gap) * (bloodMoon ? N().bloodMoon.gap : 1)
+  // how long the Shadow takes to notice you (the Flashlight doubles it)
+  const grace = () => N().shadow.grace * (api.gear().flashlight ? N().gear.flashlightGrace : 1)
   // Midnight: the day rolled over (index.js). Returns true if this module showed the dawn banner.
   function dawn() {
     if (!active) return false
@@ -218,10 +227,11 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
     lighting.blendNight(false)
     ui.glitchClock(null)
     if (survived) {
-      const bonus = Math.round(N().nightBonus * n * api.mult())
+      const bonus = Math.round(N().nightBonus * n * api.mult() * (bloodMoon ? N().bloodMoon.reward : 1))
       api.addCash(bonus)
+      const wins = api.nightSurvived(n, { bloodMoon, clean: !caughtTonight })
       sfx.dawn()
-      setTimeout(() => ui.banner(`NIGHT ${n} SURVIVED!`, `+$${fmt(bonus)}  ·  Day ${S.day}: sell ${KITCHEN.goal(S.day).count} pizzas`, 'green'), 200)
+      setTimeout(() => ui.banner(`${bloodMoon ? 'BLOOD MOON' : `NIGHT ${n}`} SURVIVED!`, `+$${fmt(bonus)}  ·  ${wins}  ·  Day ${S.day}: ${api.goalText()}`, 'green'), 200)
       return true
     }
     return false
@@ -263,7 +273,7 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
     nui.meter(null)
     nui.ventShade(0)
     powerWant = 1
-    if (!silent) nextT = rnd(...N().gap)
+    if (!silent) nextT = gapRnd()
     void kind
   }
   function survived(kind, extra = '') {
@@ -272,6 +282,7 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
     const money = Math.round(N().surviveReward * api.mult())
     api.addCash(money)
     api.popMoney(money)
+    api.eventSurvived?.(kind)
     sfx.survive()
     ui.banner(extra || 'YOU SURVIVED!', `+$${fmt(money)}`, 'green')
     flickerBurst(0.4)
@@ -287,7 +298,7 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
     g.position.set(STREET[0], 0, 15.2)
     g.rotation.y = Math.PI
     g.visible = true
-    ev = { kind: 'faceless', stage: 'warn', t: 0, count: N().faceless.warn + 1, path: [], speed: 0, mode: 'stand', stepT: 0, repath: 0, queue: [], peekT: 0, target: -1, seen: false, slam: false }
+    ev = { kind: 'faceless', stage: 'warn', t: 0, count: N().faceless.warn + 1 + (api.gear().lock ? N().gear.lockWarn : 0), path: [], speed: 0, mode: 'stand', stepT: 0, repath: 0, queue: [], peekT: 0, target: -1, seen: false, slam: false }
     sfx.knock()
     api.exitPrep()
     for (const c of customers.list) if (c.spot && (c.state === 'wait' || c.state === 'in')) customers.scare(c)
@@ -547,7 +558,7 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
           sfx.growl(1.3, panTo(g.position.x, g.position.z))
           nui.cue('STAND STILL!', true)
         }
-        if (e.alert > K.grace) {
+        if (e.alert > grace()) {
           e.stage = 'lunge'
           e.t = 0
           sfx.shriek()
@@ -581,7 +592,7 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
     }
     shadow.bang.visible = e.alert > 0.02 || e.stage === 'lunge'
     shadow.bang.scale.setScalar(0.5 + Math.sin(t * 18) * 0.06 + e.alert)
-    shadow.animate(dt, t, speed, e.stage === 'lunge' ? e.open : Math.max(0, Math.sin(t * 1.3)) * 0.25, Math.min(1, e.alert / K.grace))
+    shadow.animate(dt, t, speed, e.stage === 'lunge' ? e.open : Math.max(0, Math.sin(t * 1.3)) * 0.25, Math.min(1, e.alert / grace()))
   }
   // The shotgun's muzzle flash: light. Returns true if it hit the shadow.
   function shoot(o, d) {
@@ -660,7 +671,7 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
       }
     } else if (e.stage === 'stare') {
       if (me === 'free') {
-        if (e.looking) e.sanity -= K.drain * dt * (0.6 + (c - K.cone) / (1 - K.cone))
+        if (e.looking) e.sanity -= K.drain * (api.gear().generator ? N().gear.watcherDrain : 1) * dt * (0.6 + (c - K.cone) / (1 - K.cone))
         else e.sanity = Math.min(1, e.sanity + K.refill * dt)
       }
       // it pulls your gaze in
@@ -702,18 +713,28 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
       feet.x = sp.fx
       feet.z = sp.fz
     }
+    caughtTonight = true
+    // Jumpscares setting (Bloxity settings menu): Full / Mild / Off
+    const level = api.scareLevel?.() ?? 'Full'
     me = 'scare'
-    scare = { kind, t: 0 }
+    scare = { kind, t: 0, level }
     api.setStunned(true)
     api.setGunOut(false)
     api.exitPrep()
-    sfx.screech()
-    nui.flash('#ff0a14', 0.9)
     nui.cue(null)
     nui.late(null)
     nui.whisper(null)
-    shake = 1.4
-    fovWant = kind === 'shadow' ? -8 : -18
+    if (level === 'Off') {
+      nui.flash('#000000', 0.6)
+      if (kind === 'faceless' && ev) ev.mode = 'scare'
+      goDown()
+      return
+    }
+    if (level === 'Full') sfx.screech()
+    else sfx.heartbeat(0.6)
+    nui.flash('#ff0a14', level === 'Full' ? 0.9 : 0.4)
+    shake = level === 'Full' ? 1.4 : 0.35
+    fovWant = level === 'Full' ? (kind === 'shadow' ? -8 : -18) : -4
     view.want = 1
     view.rate = 60
     view.follow = 40
@@ -762,7 +783,7 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
     want.noise = 0.35
     want.vig = 1
     setStatic(0.9 - s.t * 0.4)
-    if (s.t > 1.25) goDown()
+    if (s.t > (s.level === 'Mild' ? 0.6 : 1.25)) goDown()
   }
   function goDown() {
     me = 'down'
@@ -778,8 +799,8 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
     document.exitPointerLock?.()
   }
   function reviveLabel() {
-    if (S.revivePass) return 'REVIVE (PASS)'
-    if (!freeUsed) return 'REVIVE (FREE)'
+    const free = api.freeRevives() - freeUsed
+    if (free > 0) return `REVIVE (${free} FREE)`
     if ((S.revives ?? 0) > 0) return `REVIVE (${S.revives} LEFT)`
     return null
   }
@@ -798,11 +819,9 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
       S.revivePass = true
       sfx.cash()
     }
-    if (!S.revivePass) {
-      if (!freeUsed) freeUsed = true
-      else if ((S.revives ?? 0) > 0) S.revives--
-      else return sfx.error()
-    }
+    if (freeUsed < api.freeRevives()) freeUsed++
+    else if ((S.revives ?? 0) > 0) S.revives--
+    else return sfx.error()
     api.save()
     sfx.revive()
     nui.flash('#9bff6a', 0.6)
@@ -811,8 +830,8 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
   }
   function bleedOut() {
     lost = true
-    api.loseRun()
-    ui.banner("YOU DIDN'T MAKE IT...", 'You lost your cash, multiplier and day. You wake up in the morning.', 'red')
+    const lostCash = api.loseRun()
+    ui.banner("YOU DIDN'T MAKE IT...", `You lost $${fmt(lostCash)}, your multiplier and the day. You wake up in the morning.`, 'red')
     getUp()
   }
   function getUp() {
@@ -820,7 +839,7 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
     getupT = 0
     nui.down(null)
     safeT = N().safe
-    nextT = Math.max(nextT, rnd(...N().gap))
+    nextT = Math.max(nextT, gapRnd())
   }
   nui.onRevive(() => revive('free'))
   nui.onPack(() => revive('pack'))
@@ -874,7 +893,7 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
       flick = Math.random() < 0.45 ? rnd(0.02, 0.3) : 1
       if (Math.random() < dt * 6) sfx.flicker()
     } else flick += (1 - flick) * Math.min(1, dt * 10)
-    const level = active ? N().lights * power * flick : 1
+    const level = active ? (api.gear().generator ? N().gear.generatorLights : N().lights) * power * flick : 1
     panel.color.copy(panelBase).multiplyScalar(level)
     room.bulbLight.intensity = bulbBase * level
     lighting.setDimmer(active ? 0.15 + 0.85 * power * (0.3 + 0.7 * flick) : 1)
@@ -1042,7 +1061,7 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
           else Object.assign(want, { tint: 'red', k: ev.t < 2.6 ? 0.95 : 0.6, vhs: ev.t < 2.6 ? 0.8 : 0.4, noise: 0.3, vig: 0.8 })
           updateFaceless(dt, t)
         } else if (ev.kind === 'shadow') {
-          const a = ev.alert / N().shadow.grace
+          const a = ev.alert / grace()
           Object.assign(want, { tint: 'red', k: 0.25 + a * 0.6, vhs: 0.15 + a * 0.6, noise: 0.15 + a * 0.4, vig: 0.75 })
           if (ev.stage !== 'lunge' && ev.stage !== 'fade') fovWant = -a * 8
           updateShadow(dt, t)
@@ -1070,7 +1089,7 @@ export function createNight({ root, room, camera, canvas, hud, ui, fx, lighting,
           packOk: S.cash >= R.packPrice,
           pass: S.revivePass ? 'PASS OWNED' : `REVIVE PASS  $${fmt(R.passPrice)}`,
           passOk: !S.revivePass && S.cash >= R.passPrice,
-          note: S.revivePass ? 'Revive Pass: every revive is free' : freeUsed ? 'Free revive used tonight' : '1 free revive every night',
+          note: `${api.freeRevives()} free revive${api.freeRevives() > 1 ? 's' : ''} a night${S.revivePass ? ' (Revive Pass)' : ''}  ·  ${Math.max(0, api.freeRevives() - freeUsed)} left tonight`,
         })
         if (Math.random() < dt * 1.2) sfx.heartbeat(0.3)
         if (downLeft <= 0) bleedOut()
